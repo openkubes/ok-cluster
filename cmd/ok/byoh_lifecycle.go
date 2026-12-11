@@ -24,33 +24,62 @@ import (
 // OKLab only through installerrelease.PrepareLaunch. Output follows the
 // OpenKubes CLI Experience (internal/cliux).
 
-const byohUsage = `usage:
-  ok init    --topology byoh --release sha256:<digest> --workspace /abs/mgmt
-  ok init    --topology byoh --release sha256:<digest> --workspace /abs/workload --management /abs/mgmt
-  ok up      --topology byoh --release sha256:<digest> --workspace /abs/workspace [--from <step>]
-  ok status  --topology byoh --release sha256:<digest> --workspace /abs/workspace
-  ok recover --topology byoh --release sha256:<digest> --workspace /abs/workspace
-  ok down    --topology byoh --release sha256:<digest> --workspace /abs/workspace
-  common: [--verbose] [--json]
+const byohUsage = `usage (all with --topology byoh --release sha256:<digest> --workspace /abs/<workspace> [--verbose] [--json]):
+  ok init      [--management /abs/mgmt]     prepare a workspace from the verified release (make init)
+  ok up        [--from <step>]               Day-0 sequence of the workspace
+  ok status                                  read-only status (make status / make lifecycle-status)
+  ok recover                                 continue the recorded interrupted step (make recover)
+  ok down                                    remove the workspace's installation (make destroy)
+ management workspace:
+  ok hosts plan | ok hosts prepare           verify declared hosts / confirm reboots and draft inventories
+  ok commission                              once: reservation authority and lifecycle slot
+  ok authorize --workload /abs/workload      seal the administrator binding of one workload
+ workload workspace:
+  ok kubeconfig                              verify workload TLS and export a private kubeconfig
+  ok network-check                           confirm temporary fixtures, verify workload networking
+  ok scale-out | ok reset | ok upgrade       OKLab scale-out, native reset with hard clean, upgrade
 
-init prepares an OKLab workspace from the verified release (make init). up runs
-the Day-0 sequence of that workspace: management: bootstrap; workload: bootstrap,
-reserve, enroll, provision, register-guard, protect. status is read-only (make
-status / make lifecycle-status), recover continues the recorded interrupted step
-(make recover) and down removes the workspace's installation (make destroy).
-Every change shows OKLab's plan and asks for its confirmation. The complete
-technical log is kept under $XDG_STATE_HOME/ok/logs.`
+Day-0 sequence: management: bootstrap; workload: bootstrap, reserve, enroll,
+provision, register-guard, protect. Every command runs OKLab's own target in the
+workspace; OKLab shows each plan and asks for its confirmation. The workload
+destroy retires its enrollments and releases its reservations; management and
+infrastructure stay. The complete technical log is kept under
+$XDG_STATE_HOME/ok/logs.`
 
 var byohDay0 = map[string][]string{
 	"management": {"bootstrap"},
 	"workload":   {"bootstrap", "reserve", "enroll", "provision", "register-guard", "protect"},
 }
 
-// byohSingle maps the single-target commands to OKLab's target per workspace kind.
-var byohSingle = map[string]map[string]string{
-	"status":  {"management": "status", "workload": "lifecycle-status"},
-	"recover": {"management": "recover", "workload": "recover"},
-	"down":    {"management": "destroy", "workload": "destroy"},
+// byohActions maps each single-target command to OKLab's documented operator
+// target per workspace kind ("" = not a command of that workspace kind).
+var byohActions = map[string]struct{ management, workload string }{
+	"status":        {"status", "lifecycle-status"},
+	"recover":       {"recover", "recover"},
+	"down":          {"destroy", "destroy"},
+	"hosts-plan":    {"hosts-plan", ""},
+	"hosts-prepare": {"hosts-prepare", ""},
+	"commission":    {"commission", ""},
+	"authorize":     {"authorize", ""},
+	"kubeconfig":    {"", "kubeconfig"},
+	"network-check": {"", "network-check"},
+	"scale-out":     {"", "scale-out"},
+	"reset":         {"", "reset"},
+	"upgrade":       {"", "upgrade"},
+}
+
+// byohCommand returns the action of a BYOH command line ("hosts plan" is
+// "hosts-plan") and the remaining arguments, or false.
+func byohCommand(args []string) (string, []string, bool) {
+	if len(args) >= 2 && args[0] == "hosts" && (args[1] == "plan" || args[1] == "prepare") {
+		return "hosts-" + args[1], args[2:], true
+	}
+	if len(args) >= 1 {
+		if _, ok := byohActions[args[0]]; ok {
+			return args[0], args[1:], true
+		}
+	}
+	return "", nil, false
 }
 
 // Absolute, clean and free of characters that Make or a shell would interpret.
@@ -82,11 +111,11 @@ func startByohLaunch(launch installerrelease.Launch, dir string, stdin io.Reader
 }
 
 type byohFlags struct {
-	topology, release, workspace, management, from string
-	verbose, json                                  bool
+	topology, release, workspace, management, from, workload string
+	verbose, json                                            bool
 }
 
-func parseByohFlags(name string, args []string, stderr io.Writer, withManagement, withFrom bool) (byohFlags, error) {
+func parseByohFlags(name string, args []string, stderr io.Writer, withManagement, withFrom bool, withWorkload ...bool) (byohFlags, error) {
 	var f byohFlags
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -101,13 +130,16 @@ func parseByohFlags(name string, args []string, stderr io.Writer, withManagement
 	if withFrom {
 		flags.StringVar(&f.from, "from", "", "continue the Day-0 sequence at this step")
 	}
+	if len(withWorkload) > 0 && withWorkload[0] {
+		flags.StringVar(&f.workload, "workload", "", "absolute workload workspace to authorize")
+	}
 	if err := flags.Parse(args); err != nil {
 		return f, err
 	}
 	if flags.NArg() != 0 || f.topology != "byoh" || f.release == "" || f.workspace == "" {
 		return f, errors.New(byohUsage)
 	}
-	for _, p := range []string{f.workspace, f.management} {
+	for _, p := range []string{f.workspace, f.management, f.workload} {
 		if p != "" && (!byohPath.MatchString(p) || filepath.Clean(p) != p) {
 			return f, fmt.Errorf("%q must be an absolute, clean path of letters, digits and . _ / -", p)
 		}
@@ -335,15 +367,19 @@ func runByohUpWith(args []string, stdin io.Reader, stdout, stderr io.Writer, sta
 }
 
 func runByohSingleWith(command string, args []string, stdin io.Reader, stdout, stderr io.Writer, start byohStarter) error {
-	targets, ok := byohSingle[command]
+	action, ok := byohActions[command]
 	if !ok {
 		return fmt.Errorf("unknown BYOH command %q", command)
 	}
-	f, err := parseByohFlags("ok "+command, args, stderr, false, false)
+	name := "ok " + strings.Replace(command, "hosts-", "hosts ", 1)
+	f, err := parseByohFlags(name, args, stderr, false, false, command == "authorize")
 	if err != nil {
 		return err
 	}
-	run, err := newByohRun("ok "+command, f, start, stdin, stdout, stderr)
+	if command == "authorize" && f.workload == "" {
+		return errors.New("ok authorize requires --workload /abs/workload\n" + byohUsage)
+	}
+	run, err := newByohRun(name, f, start, stdin, stdout, stderr)
 	if err != nil {
 		return err
 	}
@@ -352,13 +388,27 @@ func runByohSingleWith(command string, args []string, stdin io.Reader, stdout, s
 	if err != nil {
 		return run.stop(err)
 	}
-	target := targets[kind]
-	launch, err := run.prepare([]string{"--no-print-directory", target})
+	target := action.management
+	if kind == "workload" {
+		target = action.workload
+	}
+	if target == "" {
+		return run.stop(fmt.Errorf("%s is not a command of a %s workspace", name, kind))
+	}
+	makeArgs := []string{"--no-print-directory", target}
+	if command == "authorize" {
+		makeArgs = append(makeArgs, "WORKLOAD="+f.workload)
+	}
+	launch, err := run.prepare(makeArgs)
 	if err != nil {
 		return err
 	}
-	if err := outsideRelease(f.workspace, launch.Dir); err != nil {
-		return run.stop(err)
+	for _, p := range []string{f.workspace, f.workload} {
+		if p != "" {
+			if err := outsideRelease(p, launch.Dir); err != nil {
+				return run.stop(err)
+			}
+		}
 	}
 	return run.step(launch, f.workspace, target, "make "+target)
 }

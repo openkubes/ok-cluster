@@ -371,3 +371,74 @@ func TestByohInterruptedStepIsStoppedNotSucceeded(t *testing.T) {
 		t.Fatalf("interrupt: %v %d %q", err, len(launches), out.String())
 	}
 }
+
+// Multi-cluster lifecycle parity: every documented OKLab operator target is
+// reachable through the CLI in its own workspace kind, and only there.
+func TestByohLifecycleParityWithOKLabOperatorTargets(t *testing.T) {
+	digest := installByohRelease(t, true)
+	mgmt, wl := workspace(t, "management"), workspace(t, "workload")
+	cases := []struct {
+		args   []string
+		ws     string
+		target string
+		extra  string
+	}{
+		{[]string{"hosts", "plan"}, mgmt, "hosts-plan", ""},
+		{[]string{"hosts", "prepare"}, mgmt, "hosts-prepare", ""},
+		{[]string{"commission"}, mgmt, "commission", ""},
+		{[]string{"authorize", "--workload", wl}, mgmt, "authorize", "WORKLOAD=" + wl},
+		{[]string{"status"}, mgmt, "status", ""},
+		{[]string{"recover"}, mgmt, "recover", ""},
+		{[]string{"down"}, mgmt, "destroy", ""},
+		{[]string{"status"}, wl, "lifecycle-status", ""},
+		{[]string{"kubeconfig"}, wl, "kubeconfig", ""},
+		{[]string{"network-check"}, wl, "network-check", ""},
+		{[]string{"scale-out"}, wl, "scale-out", ""},
+		{[]string{"reset"}, wl, "reset", ""},
+		{[]string{"upgrade"}, wl, "upgrade", ""},
+		{[]string{"recover"}, wl, "recover", ""},
+		{[]string{"down"}, wl, "destroy", ""},
+	}
+	for _, c := range cases {
+		action, rest, ok := byohCommand(append(c.args, "--topology", "byoh", "--release", digest, "--workspace", c.ws))
+		if !ok || !isByohTopology(rest) {
+			t.Fatalf("%v not routed", c.args)
+		}
+		var launches []recordedLaunch
+		var out bytes.Buffer
+		if err := runByohSingleWith(action, rest, nil, &out, &out, recorder(&launches, "")); err != nil {
+			t.Fatalf("%v: %v %q", c.args, err, out.String())
+		}
+		got := launches[0].args
+		if len(launches) != 1 || launches[0].dir != c.ws || got[1] != c.target || (c.extra != "" && got[len(got)-1] != c.extra) || (c.extra == "" && len(got) != 2) {
+			t.Fatalf("%v: args %v", c.args, got)
+		}
+	}
+	// Commands of the other workspace kind stop before anything starts.
+	for _, c := range []struct {
+		args []string
+		ws   string
+	}{{[]string{"commission"}, wl}, {[]string{"hosts", "plan"}, wl}, {[]string{"kubeconfig"}, mgmt}, {[]string{"reset"}, mgmt}, {[]string{"network-check"}, mgmt}} {
+		action, rest, _ := byohCommand(append(c.args, "--topology", "byoh", "--release", digest, "--workspace", c.ws))
+		var launches []recordedLaunch
+		var out bytes.Buffer
+		if err := runByohSingleWith(action, rest, nil, &out, &out, recorder(&launches, "")); err == nil || len(launches) != 0 || !strings.Contains(out.String(), "[STOP]") {
+			t.Fatalf("%v in the wrong workspace kind: %v %q", c.args, err, out.String())
+		}
+	}
+	// authorize needs an explicit, clean workload path.
+	var launches []recordedLaunch
+	var out bytes.Buffer
+	for _, extra := range [][]string{nil, {"--workload", "relative"}, {"--workload", wl + "/../x"}} {
+		args := append([]string{"--topology", "byoh", "--release", digest, "--workspace", mgmt}, extra...)
+		if err := runByohSingleWith("authorize", args, nil, &out, &out, recorder(&launches, "")); err == nil {
+			t.Fatalf("authorize %v accepted", extra)
+		}
+	}
+	if len(launches) != 0 {
+		t.Fatal("authorize started without a valid workload")
+	}
+	if _, _, ok := byohCommand([]string{"hosts", "delete"}); ok {
+		t.Fatal("unknown hosts subcommand routed")
+	}
+}

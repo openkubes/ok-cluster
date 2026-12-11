@@ -66,7 +66,7 @@ shared function (`cliux.Confirm`).
 
 The BYOH lifecycle commands use the renderer:
 
-- `ok init`, `ok up`, `ok status`, `ok recover` and `ok down`, each with `--topology byoh`, `--verbose` and `--json`.
+- `ok init`, `ok up`, `ok status`, `ok recover`, `ok down` and the remaining OKLab operator commands (`ok hosts plan|prepare`, `ok commission`, `ok authorize`, `ok kubeconfig`, `ok network-check`, `ok scale-out`, `ok reset`, `ok upgrade`), each with `--topology byoh`, `--verbose` and `--json`; see [byoh-multicluster-acceptance.md](byoh-multicluster-acceptance.md).
 - `status`, `recover` and `down` map to OKLab's `status`/`lifecycle-status`, `recover` and `destroy` targets.
 
 Same-Plane commands keep their current output in this change. They use the shared confirmation, and their move to the

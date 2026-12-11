@@ -703,8 +703,8 @@ func dispatchContext(ctx context.Context, arguments []string, stdout, stderr io.
 	if len(arguments) >= 1 && arguments[0] == "up" && isByohTopology(arguments[1:]) {
 		return runByohUp(arguments[1:], os.Stdin, stdout, stderr)
 	}
-	if len(arguments) >= 1 && (arguments[0] == "status" || arguments[0] == "recover" || arguments[0] == "down") && isByohTopology(arguments[1:]) {
-		return runByohSingle(arguments[0], arguments[1:], os.Stdin, stdout, stderr)
+	if action, rest, ok := byohCommand(arguments); ok && isByohTopology(rest) {
+		return runByohSingle(action, rest, os.Stdin, stdout, stderr)
 	}
 	if len(arguments) >= 1 && arguments[0] == "init" {
 		if !isByohTopology(arguments[1:]) {
