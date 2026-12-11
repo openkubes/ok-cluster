@@ -21,7 +21,7 @@ Common arguments: `--topology byoh --release sha256:<release> --workspace <dir>`
 | 7 | Authorization | `ok authorize … --workspace /abs/mgmt --workload /abs/cluster-a` (and `cluster-b`) | `authorize WORKLOAD=` |
 | 8 | Two independent workloads with the shared Guard | `ok up … --workspace /abs/cluster-a`, then `cluster-b` | `bootstrap`, `reserve`, `enroll`, `provision`, `register-guard`, `protect` |
 | 9 | Kubeconfig | `ok kubeconfig …` (each workload) | `kubeconfig` |
-| 10 | Network verification | `ok network-check …` (each workload) | `network-check` |
+| 10 | Network verification | `ok verify …` (alias `ok network-check`; each workload) | `network-check` |
 | 11 | Status | `ok status …` (mgmt and workloads) | `status`, `lifecycle-status` |
 | 12 | Recovery after an interruption | `ok recover …`, or `ok up … --from <step>` | `recover` |
 | 13 | Selective destroy | `ok down … --workspace /abs/cluster-a`; then `ok status … --workspace /abs/cluster-b` shows the sibling intact | `destroy`: reset, hard clean, enrollment retirement, release of reservations |

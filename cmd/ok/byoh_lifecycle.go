@@ -36,7 +36,7 @@ const byohUsage = `usage (all with --topology byoh --release sha256:<digest> --w
   ok authorize --workload /abs/workload      seal the administrator binding of one workload
  workload workspace:
   ok kubeconfig                              verify workload TLS and export a private kubeconfig
-  ok network-check                           confirm temporary fixtures, verify workload networking
+  ok verify (alias ok network-check)         confirm temporary fixtures, verify workload networking
   ok scale-out | ok reset | ok upgrade       OKLab scale-out, native reset with hard clean, upgrade
 
 Day-0 sequence: management: bootstrap; workload: bootstrap, reserve, enroll,
@@ -62,6 +62,7 @@ var byohActions = map[string]struct{ management, workload string }{
 	"commission":    {"commission", ""},
 	"authorize":     {"authorize", ""},
 	"kubeconfig":    {"", "kubeconfig"},
+	"verify":        {"", "network-check"}, // verify workload networking (OKLab network-check)
 	"network-check": {"", "network-check"},
 	"scale-out":     {"", "scale-out"},
 	"reset":         {"", "reset"},

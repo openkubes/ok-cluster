@@ -393,6 +393,7 @@ func TestByohLifecycleParityWithOKLabOperatorTargets(t *testing.T) {
 		{[]string{"status"}, wl, "lifecycle-status", ""},
 		{[]string{"kubeconfig"}, wl, "kubeconfig", ""},
 		{[]string{"network-check"}, wl, "network-check", ""},
+		{[]string{"verify"}, wl, "network-check", ""},
 		{[]string{"scale-out"}, wl, "scale-out", ""},
 		{[]string{"reset"}, wl, "reset", ""},
 		{[]string{"upgrade"}, wl, "upgrade", ""},
@@ -418,7 +419,7 @@ func TestByohLifecycleParityWithOKLabOperatorTargets(t *testing.T) {
 	for _, c := range []struct {
 		args []string
 		ws   string
-	}{{[]string{"commission"}, wl}, {[]string{"hosts", "plan"}, wl}, {[]string{"kubeconfig"}, mgmt}, {[]string{"reset"}, mgmt}, {[]string{"network-check"}, mgmt}} {
+	}{{[]string{"commission"}, wl}, {[]string{"hosts", "plan"}, wl}, {[]string{"kubeconfig"}, mgmt}, {[]string{"reset"}, mgmt}, {[]string{"network-check"}, mgmt}, {[]string{"verify"}, mgmt}} {
 		action, rest, _ := byohCommand(append(c.args, "--topology", "byoh", "--release", digest, "--workspace", c.ws))
 		var launches []recordedLaunch
 		var out bytes.Buffer
