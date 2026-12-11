@@ -90,7 +90,9 @@ func newFixture(t *testing.T, signers ...ed25519.PrivateKey) fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return fixture{layout: layout, digest: digest, key: signers[0], trust: trustFor(t, signers[0]), cache: filepath.Join(tmp, "cache")}
+	cache := filepath.Join(tmp, "cache")
+	t.Cleanup(func() { makeWritable(cache) }) // installed trees are read-only
+	return fixture{layout: layout, digest: digest, key: signers[0], trust: trustFor(t, signers[0]), cache: cache}
 }
 
 func (f fixture) ref(t *testing.T) Reference {
@@ -152,7 +154,6 @@ func TestVerifyDetectsModifiedCacheAndPullRefusesIt(t *testing.T) {
 	if _, err := Pull(f.ref(t), f.opts()); err == nil || !strings.Contains(err.Error(), "remove it deliberately") {
 		t.Fatalf("Pull over tampered cache: %v", err)
 	}
-	t.Cleanup(func() { makeWritable(f.cache) })
 }
 
 func TestPullRefusesUntrustedExpiredRevokedAndEmptyTrust(t *testing.T) {
@@ -195,6 +196,7 @@ func TestKeyRotationOverlapAndThreshold(t *testing.T) {
 	strict.Threshold = 2
 	strict.Keys[1].Revoked = true
 	opts.Trust, opts.CacheRoot = strict, filepath.Join(t.TempDir(), "cache")
+	t.Cleanup(func() { makeWritable(opts.CacheRoot) })
 	if _, err := Pull(f.ref(t), opts); err == nil {
 		t.Fatal("threshold 2 with one revoked key must fail")
 	}

@@ -190,16 +190,17 @@ func Pull(ref Reference, opts Options) (Result, error) {
 		cleanup()
 		return Result{}, err
 	}
-	if err := os.Chmod(tree, 0o555); err != nil {
-		cleanup()
-		return Result{}, err
-	}
+	// A directory can only be renamed while writable (Linux updates its ".."
+	// entry), so the top directory is sealed after the rename.
 	final := releaseDir(opts.CacheRoot, ref.Digest, opts.Platform)
 	if err := os.Rename(tree, final); err != nil {
 		cleanup()
 		return Result{}, fmt.Errorf("install release: %w", err)
 	}
 	os.RemoveAll(staging)
+	if err := os.Chmod(final, 0o555); err != nil {
+		return Result{}, err
+	}
 	rec, dir, err := Verify(opts.CacheRoot, ref.Digest, opts.Platform)
 	if err != nil {
 		return Result{}, err
