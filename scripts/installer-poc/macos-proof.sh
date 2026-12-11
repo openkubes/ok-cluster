@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# One-command macOS proof for the Universal Installer PoC (darwin/arm64 or darwin/amd64).
+#
+#   scripts/installer-poc/macos-proof.sh
+#
+# Phase 1 (build, uses developer tools: Go, git, curl, shasum, Xcode command line
+# tools for cc): builds a development OK CLI (-tags okinstallerdev), a runtime tree
+# (pinned CPython, OKLab's hash-locked PyYAML, GNU Make built from source, OKLab at
+# the pinned commit) and a release signed with an ephemeral key.
+# Phase 2 (proof, without developer tools): installs the release with the CLI and
+# runs the packaged runtime with a PATH that contains /bin, /usr/sbin, /sbin and a
+# few base utilities only, so Python, Make, Git, Go and Docker are absent. Then it
+# checks that a tampered installation and a revoked key are refused.
+#
+# Everything is written below one new directory in $TMPDIR (kept as evidence).
+# Nothing is installed into your home directory, no registry is contacted
+# except the pinned downloads, and the production trust root is not touched.
+set -euo pipefail
+
+OKLAB_COMMIT=ba0d4afab6ad9b5419798d3a603ec4a683f644d8
+PBS_RELEASE=20241219
+PBS_PYTHON=3.12.8
+MAKE_VERSION=4.4.1
+MAKE_SHA256=dd16fb1d67bfab79a72f5e8390735c49e3e8e70b4945a15ab1f81ddb78658fb3
+
+[ "$(uname -s)" = Darwin ] || { echo "this proof is for macOS" >&2; exit 2; }
+case "$(uname -m)" in
+  arm64) platform=darwin/arm64 triple=aarch64-apple-darwin
+         python_sha256=f6a470078ddebdecfc94c8de65d4cab8ac06ef0d78e5388d3499463c0dccca93 ;;
+  x86_64) platform=darwin/amd64 triple=x86_64-apple-darwin
+          python_sha256=ab7a99c78c8afaf74e4ee2d2c696bb47b08ac76836608279729665a9162feb46 ;;
+  *) echo "unsupported architecture $(uname -m)" >&2; exit 2 ;;
+esac
+for tool in go git curl shasum cc; do
+  command -v "$tool" >/dev/null || { echo "phase 1 needs $tool (developer tools are used only to build the proof inputs)" >&2; exit 2; }
+done
+
+repo=$(cd "$(dirname "$0")/../.." && pwd -P)
+work=$(mktemp -d "${TMPDIR:-/tmp}/ok-installer-proof.XXXXXX")
+work=$(cd "$work" && pwd -P)   # macOS TMPDIR ends with "/"; the OCI reference needs a clean path
+log="$work/proof.log"
+exec > >(tee "$log") 2>&1
+echo "== Universal Installer macOS proof ($platform), evidence in $work"
+echo "   ok-cluster $(git -C "$repo" rev-parse HEAD) $(git -C "$repo" status --porcelain | wc -l | tr -d ' ') local change(s)"
+
+echo "== Phase 1: build proof inputs"
+mkdir -p "$work/poc" "$work/src"
+(cd "$repo" && CGO_ENABLED=0 go build -mod=readonly -trimpath -tags okinstallerdev -o "$work/poc/ok" ./cmd/ok \
+  && go build -mod=readonly -o "$work/pack" ./scripts/installer-poc/pack)
+cd "$work/src"
+curl -fsSL -o python.tar.gz \
+  "https://github.com/astral-sh/python-build-standalone/releases/download/${PBS_RELEASE}/cpython-${PBS_PYTHON}%2B${PBS_RELEASE}-${triple}-install_only.tar.gz"
+echo "${python_sha256}  python.tar.gz" | shasum -a 256 -c -
+curl -fsSL -o make.tar.gz "https://ftp.gnu.org/gnu/make/make-${MAKE_VERSION}.tar.gz"
+echo "${MAKE_SHA256}  make.tar.gz" | shasum -a 256 -c -
+tar -xzf make.tar.gz
+(cd "make-${MAKE_VERSION}" && ./configure --quiet --disable-nls --without-guile && sh build.sh >/dev/null)
+git init -q oklab && git -C oklab fetch -q --depth 1 https://github.com/openkubes/ok-lab "$OKLAB_COMMIT" \
+  && git -C oklab -c advice.detachedHead=false checkout -q FETCH_HEAD
+bash "$repo/scripts/installer-poc/build-runtime.sh" "$work/runtime" "$work/src/python.tar.gz" \
+  "$work/src/make-${MAKE_VERSION}/make" "$work/src/oklab" >/dev/null
+digest=$("$work/pack" --out "$work/poc/layout" --trust-root "$work/poc/trust-root.json" \
+  --oklab-commit "$OKLAB_COMMIT" --tree "$platform=$work/runtime")
+cp "$repo/scripts/installer-poc/smoke.sh" "$work/poc/smoke.sh"
+echo "   release $digest ($(du -sh "$work/runtime" | cut -f1) runtime)"
+
+echo "== Phase 2: install and run without developer tools"
+base="$work/basebin"; mkdir -p "$base"
+for tool in head tail mktemp sed dirname readlink uname tr env grep sort printf; do ln -s "/usr/bin/$tool" "$base/$tool"; done
+clean() { env -i HOME="$work/home" TMPDIR="$work" XDG_DATA_HOME="$work/data" \
+  OK_INSTALLER_DEV_TRUST_ROOT="$work/poc/trust-root.json" PATH="/bin:/usr/sbin:/sbin:$base" "$@"; }
+clean "$work/poc/ok" installer pull "oci-layout:$work/poc/layout@$digest"
+clean "$work/poc/ok" installer verify "$digest" >/dev/null
+release=$(ls -d "$work/data/ok/installer/releases/sha256-"*/darwin-*)
+clean sh "$work/poc/smoke.sh" "$release"
+
+echo "== Phase 2: negative checks"
+revoked_trust="$work/poc/trust-root-revoked.json"
+sed 's/"revoked": false/"revoked": true/' "$work/poc/trust-root.json" > "$revoked_trust"
+if env -i HOME="$work/home" XDG_DATA_HOME="$work/data" OK_INSTALLER_DEV_TRUST_ROOT="$revoked_trust" \
+     PATH="/bin:/usr/sbin:/sbin:$base" "$work/poc/ok" installer verify "$digest" >/dev/null 2>&1; then
+  echo "FAIL: installed release verified with a revoked key" >&2; exit 1
+fi
+echo "   revoked key: refused"
+chmod u+w "$release" "$release/oklab" "$release/oklab/Makefile"
+echo "# tampered" >> "$release/oklab/Makefile"
+if clean "$work/poc/ok" installer verify "$digest" >/dev/null 2>&1; then
+  echo "FAIL: tampered release verified" >&2; exit 1
+fi
+echo "   tampered runtime: refused"
+chmod -R u+w "$work/data"   # leave the evidence directory removable
+
+echo "MACOS PROOF PASS ($platform) - log: $log"
