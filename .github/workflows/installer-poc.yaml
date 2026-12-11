@@ -96,7 +96,10 @@ jobs:
           curl -fsSL -o make.tar.gz "https://ftp.gnu.org/gnu/make/make-${MAKE_VERSION}.tar.gz"
           echo "${MAKE_SHA256}  make.tar.gz" | shasum -a 256 -c -
           tar -xzf make.tar.gz
-          cd "make-${MAKE_VERSION}" && ./configure --quiet --disable-nls --without-guile && sh build.sh >/dev/null && ./make --version | head -1
+          # Linux: static, so the runtime does not depend on the build host's glibc version.
+          ldflags=""; [ "$RUNNER_OS" != Linux ] || ldflags="-static"
+          cd "make-${MAKE_VERSION}" && LDFLAGS="$ldflags" ./configure --quiet --disable-nls --without-guile && sh build.sh >/dev/null
+          ./make --version | head -1; file ./make
 
       - name: Build the runtime tree and a signed development release
         run: |
