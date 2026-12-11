@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -20,7 +21,7 @@ import (
 const installerUsage = `usage:
   ok installer pull <registry>/<repository>@sha256:<digest> [--version vX.Y.Z]
   ok installer pull oci-layout:/absolute/path@sha256:<digest> [--version vX.Y.Z]
-  ok installer verify sha256:<digest>
+  ok installer verify sha256:<digest> [--json]
   ok installer list
   ok installer run sha256:<digest> <command> [args...]
 
@@ -80,7 +81,8 @@ func runInstaller(arguments []string, stdout, stderr io.Writer) error {
 		printInstallerRecord(stdout, state, res.Record, res.Directory)
 		return nil
 	case "verify":
-		if len(arguments) != 2 {
+		jsonOutput := len(arguments) == 3 && arguments[2] == "--json"
+		if len(arguments) != 2 && !jsonOutput {
 			return errors.New(installerUsage)
 		}
 		trust, err := installerTrustRoot()
@@ -90,6 +92,13 @@ func runInstaller(arguments []string, stdout, stderr io.Writer) error {
 		rec, dir, err := installerrelease.Verify(cache, arguments[1], platform, trust, time.Now())
 		if err != nil {
 			return err
+		}
+		if jsonOutput {
+			return json.NewEncoder(stdout).Encode(map[string]string{
+				"index_digest": rec.IndexDigest, "platform": rec.Platform, "manifest_digest": rec.ManifestDigest,
+				"tree_sha256": "sha256:" + rec.TreeSHA256, "oklab_commit": rec.OKLabCommit,
+				"version": rec.Version, "directory": dir,
+			})
 		}
 		printInstallerRecord(stdout, "verified", rec, dir)
 		return nil

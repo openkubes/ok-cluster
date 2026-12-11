@@ -68,7 +68,8 @@ func envValue(env []string, key string) []string {
 func TestLaunchBindsTheVerifiedReleaseAndReplacesInheritedHandoff(t *testing.T) {
 	f := installedWith(t, runtimeFiles(signedCommit, signedCommit, testPlatform))
 	l, err := f.launch("hello", "PATH=/usr/bin:/bin", "HOME=/home/op",
-		"OK_INSTALLER_RELEASE_DIR=/tmp/forged", "OK_INSTALLER_OKLAB_COMMIT=bbbb", "OK_INSTALLER_EXTRA=1")
+		"OK_INSTALLER_RELEASE_DIR=/tmp/forged", "OK_INSTALLER_OKLAB_COMMIT=bbbb", "OK_INSTALLER_EXTRA=1",
+		"MAKEFILES=/tmp/unreviewed-makefile", "BASH_ENV=/tmp/unreviewed-shell", "PYTHONPATH=/tmp/unreviewed-python")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,6 +94,11 @@ func TestLaunchBindsTheVerifiedReleaseAndReplacesInheritedHandoff(t *testing.T) 
 	}
 	if got := envValue(l.Env, "OK_INSTALLER_EXTRA"); len(got) != 0 {
 		t.Errorf("inherited OK_INSTALLER_EXTRA kept: %q", got)
+	}
+	for _, key := range []string{"MAKEFILES", "BASH_ENV", "PYTHONPATH"} {
+		if got := envValue(l.Env, key); len(got) != 0 {
+			t.Errorf("inherited %s kept: %q", key, got)
+		}
 	}
 }
 

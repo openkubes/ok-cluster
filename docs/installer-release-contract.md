@@ -41,6 +41,13 @@ Accepted: regular files, directories, relative symlinks whose target stays in th
 
 `ok installer verify` and every reuse by `pull` trust only the signature, never the local record: the stored envelope is verified again with the **current** trust root (a key that has since been revoked or has expired fails), the statement must name this index and platform, and the tree on disk must hash to the **signed** tree digest. The record must agree with the statement but is not a trust anchor. A modified or no longer trusted release is refused and never silently replaced.
 
+`ok installer verify sha256:<digest> --json` emits `index_digest`, `platform`,
+`manifest_digest`, `tree_sha256`, `oklab_commit`, `version` and `directory`
+after successful verification. All digests have the `sha256:` prefix. OKLab
+independently compares this response from the installed verifier with the
+`ok-installer-handoff/v1` it receives at launch. The handoff conveys the
+requested identity and path, while the verifier supplies the trust decision.
+
 ## Key rotation and pinning
 
 - A CLI release adds the successor key while the predecessor is valid; releases in the overlap carry both signatures (DSSE allows several).

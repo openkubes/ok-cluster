@@ -112,10 +112,15 @@ func handoffEnv(environ []string, dir string, rec Record) []string {
 	env := make([]string, 0, len(environ)+9)
 	path := ""
 	for _, kv := range environ {
+		key, _, _ := strings.Cut(kv, "=")
 		switch {
 		case strings.HasPrefix(kv, handoffPrefix):
 		case strings.HasPrefix(kv, "PATH="):
 			path = strings.TrimPrefix(kv, "PATH=")
+		case key == "MAKEFLAGS", key == "GNUMAKEFLAGS", key == "MFLAGS", key == "MAKEFILES",
+			key == "BASH_ENV", key == "ENV", key == "SHELLOPTS", key == "BASHOPTS",
+			strings.HasPrefix(key, "BASH_FUNC_"), strings.HasPrefix(key, "PYTHON"),
+			strings.HasPrefix(key, "LD_"), strings.HasPrefix(key, "DYLD_"):
 		default:
 			env = append(env, kv)
 		}

@@ -33,7 +33,8 @@ from pathlib import Path
 FORMAT = "ok-installer-runtime/v1"
 
 # Frozen bundles a BYOH installation reads from mgmt/artifacts/<lock stem> (lib/day0.py bundle()).
-BUNDLES = (("CAPI_LOCK", "capi_bundle"), ("BYOH_LOCK", "byoh_bundle"), ("BYOH_AGENT_LOCK", "byoh_agent"))
+BUNDLES = (("CAPI_LOCK", "capi_bundle"), ("BYOH_LOCK", "byoh_bundle"), ("BYOH_AGENT_LOCK", "byoh_agent"),
+           ("INPLACE_GUARD_LOCK", "inplace_bundle"))
 
 # Upstream work that has to land before the runtime can be complete. Kept in step with
 # docs/byoh-runtime-packaging.md (dependency register).
@@ -41,9 +42,9 @@ DEPENDENCIES = {
     "CAPI_LOCK": "D-3: frozen CAPI bundle as producer input (BUNDLES_DIR, accepted by OKLab capi_bundle verify)",
     "BYOH_LOCK": "D-1: signed BYOH controller release (ok-baremetal-byoh PR #48) or frozen byoh_bundle",
     "BYOH_AGENT_LOCK": "D-1: signed BYOH host agent release (ok-baremetal-byoh PR #48) or frozen byoh_agent",
-    "INPLACE": "D-4: lab-independent in-place guard/extension bundles (OKLab; awaiting the published commit)",
-    "MAKE_INIT_TOOLS": "D-2: OKLab make init reads tool archives from the release (OKLab; awaiting the published commit)",
-    "DAY0_RELEASE": "D-5: OKLab consumes the ok-installer-handoff/v1 instead of Git source checks (OKLab side)",
+    "INPLACE_GUARD_LOCK": "D-4: frozen Guard and Extension render inputs (OKLab inplace_bundle freeze)",
+    "MAKE_INIT_TOOLS": "D-2: OKLab make init reads tool archives from the release",
+    "DAY0_RELEASE": "D-5: OKLab authenticates the installer handoff for source integrity",
 }
 
 
@@ -103,10 +104,26 @@ def lock_pin(runtime, key):
     return lock
 
 
+def supports_release_mode(runtime):
+    module = runtime / "oklab/lib/release_runtime.py"
+    if not module.is_file():
+        return False
+    oklab_tools(runtime)
+    import release_runtime
+    if Path(release_runtime.__file__).resolve() != module:
+        raise Stop("release_runtime was not loaded from the runtime's OKLab tree")
+    return release_runtime.RELEASE_PROTOCOL == "oklab-verified-installer/v1"
+
+
 def verify_bundle(runtime, key, helper, directory):
     lock = lock_pin(runtime, key)
-    result = subprocess.run([sys.executable, "-I", "-B", str(runtime / "oklab/lib" / f"{helper}.py"), "verify",
-                             str(lock), str(directory)], capture_output=True, text=True)
+    if key == "INPLACE_GUARD_LOCK":
+        args = ["verify-frozen", str(lock), str(lock_pin(runtime, "INPLACE_EXTENSION_LOCK"))]
+    else:
+        args = ["verify", str(lock)]
+    result = subprocess.run([sys.executable, "-I", "-B", "-X", "pycache_prefix=/dev/null",
+                             str(runtime / "oklab/lib" / f"{helper}.py"), *args, str(directory)],
+                            capture_output=True, text=True)
     if result.returncode:
         raise Stop(f"{helper} verify {lock.name}: {(result.stderr or result.stdout).strip()}")
     return lock
@@ -143,11 +160,17 @@ def collect(runtime, bundles=None):
         target = artifacts / "byoh" / stem
         shutil.copytree(source, target, symlinks=True)
         verify_bundle(runtime, key, helper, target)
-        components.append({"name": stem, "kind": "byoh-bundle", "path": f"artifacts/byoh/{stem}",
-                           "lock": f"oklab:scripts/mgmt/{lock.name}", "lockSha256": sha256(lock),
-                           "verifiedBy": f"oklab:lib/{helper}.py verify"})
-    for key in ("INPLACE", "MAKE_INIT_TOOLS", "DAY0_RELEASE"):
-        missing.append({"component": key, "dependency": DEPENDENCIES[key]})
+        verification = "verify-frozen" if key == "INPLACE_GUARD_LOCK" else "verify"
+        component = {"name": stem, "kind": "byoh-bundle", "path": f"artifacts/byoh/{stem}",
+                     "lock": f"oklab:scripts/mgmt/{lock.name}", "lockSha256": sha256(lock),
+                     "verifiedBy": f"oklab:lib/{helper}.py {verification}"}
+        if key == "INPLACE_GUARD_LOCK":
+            extension = lock_pin(runtime, "INPLACE_EXTENSION_LOCK")
+            component.update(extensionLock=f"oklab:scripts/mgmt/{extension.name}", extensionLockSha256=sha256(extension))
+        components.append(component)
+    if not supports_release_mode(runtime):
+        for key in ("MAKE_INIT_TOOLS", "DAY0_RELEASE"):
+            missing.append({"component": key, "dependency": DEPENDENCIES[key]})
 
     commit = (runtime / "oklab/.oklab-commit").read_text().strip()
     manifest = {
@@ -189,19 +212,33 @@ def check(runtime, require_complete=False):
         home.mkdir(mode=0o700)
         staging = Path(tmp) / "staging"
         staging.mkdir(mode=0o700)
-        os.environ.update(PIP_NO_INDEX="1", PIP_FIND_LINKS=str(runtime / "artifacts/python/wheels"),
-                          PIP_NO_CACHE_DIR="1")
-        built = wt.stage_venv(home, staging, base=str(runtime / "python/bin/python3"))
-        wt.verify_venv(home, built)
+        base = str(runtime / "python/bin/python3")
+        if supports_release_mode(runtime):
+            built = wt.stage_venv(home, staging, base=base, wheels=runtime / "artifacts/python/wheels")
+            wt.verify_venv(home, built, expected_base=base)
+        else:
+            os.environ.update(PIP_NO_INDEX="1", PIP_FIND_LINKS=str(runtime / "artifacts/python/wheels"),
+                              PIP_NO_CACHE_DIR="1")
+            built = wt.stage_venv(home, staging, base=base)
+            wt.verify_venv(home, built)
         version = subprocess.run([str(built / "bin/python"), "-I", "-B", "-c", "import yaml; print(yaml.__version__)"],
                                  capture_output=True, text=True, check=True).stdout.strip()
     print(f"  python    OKLab stage_venv + verify_venv offline from packaged wheels (PyYAML {version})")
 
+    seen_bundles = set()
+    expected_bundles = {Path(wt.tools_env()[key]).stem: (key, helper) for key, helper in BUNDLES}
     for c in manifest["components"]:
         if c["kind"] == "byoh-bundle":
-            key = next(k for k, _ in BUNDLES if Path(wt.tools_env()[k]).stem == c["name"])
-            verify_bundle(runtime, key, dict(BUNDLES)[key], runtime / c["path"])
+            name = c["name"]
+            if name in seen_bundles or name not in expected_bundles or c["path"] != f"artifacts/byoh/{name}":
+                raise Stop(f"duplicate or unexpected runtime bundle: {name}")
+            key, helper = expected_bundles[name]
+            verify_bundle(runtime, key, helper, runtime / c["path"])
+            seen_bundles.add(name)
             print(f"  bundle    {c['name']}: OKLab offline verify")
+    if manifest["complete"] and (seen_bundles != expected_bundles.keys() or manifest["missing"]
+                                 or not supports_release_mode(runtime)):
+        raise Stop("runtime manifest marked complete without all required bundle proofs")
     for m in manifest["missing"]:
         print(f"  MISSING   {m['component']}: {m['dependency']}")
     state = "COMPLETE" if manifest["complete"] else f"INCOMPLETE ({len(manifest['missing'])} upstream dependencies)"

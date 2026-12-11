@@ -42,6 +42,10 @@ func TestInstallerVerifyAndListEmptyCache(t *testing.T) {
 	if err := run([]string{"installer", "verify", "sha256:" + strings.Repeat("0", 64)}, &out, &errOut); err == nil {
 		t.Fatal("verify of a missing release succeeded")
 	}
+	out.Reset()
+	if err := run([]string{"installer", "verify", "sha256:" + strings.Repeat("0", 64), "--json"}, &out, &errOut); err == nil || out.Len() != 0 {
+		t.Fatalf("missing release obtained structured proof: %v %q", err, out.String())
+	}
 }
 
 func TestInstallerRunStartsNothingWithoutAVerifiedRelease(t *testing.T) {

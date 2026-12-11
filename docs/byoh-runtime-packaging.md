@@ -80,9 +80,10 @@ these steps:
    access for others).
 5. Otherwise stop.
 
-OKLab keeps its own pins and verifiers. The signature check stays in the CLI, and OKLab does not need the trust root.
-The handoff carries no secret. If OKLab wants an independent re-check, it can run `ok installer verify
-$OK_INSTALLER_RELEASE_DIGEST`.
+OKLab keeps its own pins and verifiers. It uses the separately installed OK CLI
+to run `ok installer verify $OK_INSTALLER_RELEASE_DIGEST --json` and compares
+the authenticated response with every identity field and the runtime location
+in the handoff. The handoff carries no secret.
 
 ## Operator tool inventory (OKLab `8364b39`)
 
@@ -130,7 +131,7 @@ runtime manifest, and the owner closes it upstream. Security checks are not rela
   merged, IG-13). Later OKLab changes (D-2, D-4, D-5, IG-14) are picked up by moving `OKLAB_COMMIT` once they are
   published. Unpublished changes are not used.
 - The interface that OKLab release mode can rely on:
-  - Release directory `$OK_INSTALLER_RELEASE` (the verified, read-only cache directory).
+  - Release directory `$OK_INSTALLER_RELEASE_DIR` (the verified, read-only cache directory).
   - Tool archives at `artifacts/tools/<archive file name of the tools.env URL>`.
   - Wheels at `artifacts/python/wheels/`.
   - Bundles at `artifacts/byoh/<lock stem>/`, in the same layout as `mgmt/artifacts/<lock stem>`.
