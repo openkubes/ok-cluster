@@ -137,10 +137,10 @@ runtime manifest, and the owner closes it upstream. Security checks are not rela
 | ID | Owner | Missing upstream artifact or change | Effect until closed |
 |---|---|---|---|
 | D-1 | ok-baremetal-byoh (Codex) | Signed BYOH release of controller, host agent and guard/extension images (PR #48, `docs/release.md`; open, unmerged, no signatures yet). Alternative: frozen `byoh_bundle` / `byoh_agent` from the release producer | `BYOH_LOCK` and `BYOH_AGENT_LOCK` bundles are absent; Day-0 builds them with Docker and the BYOH source |
-| D-2 | OKLab (Codex) | Implemented locally by Codex; integrated after the commit is published. `make init` takes the tool archives from the installer release (`stage_tool` with a release fetch; same pins, same checks) | `make init` downloads kubectl/kustomize from dl.k8s.io / GitHub |
+| D-2 | OKLab (Codex) | **Closed** (OKLab #18, `a96bf7f`). `make init` takes the tool archives from the installer release (`stage_tool` with a release fetch; same pins, same checks) | `make init` downloads kubectl/kustomize from dl.k8s.io / GitHub |
 | D-3 | Release producer | **Closed.** The frozen CAPI bundle is produced reproducibly in the pipeline: GitHub job `capi-bundle` and GitLab job `bundles:capi` run OKLab `capi_bundle build` with the pinned cosign v3.1.4, then OKLab `verify`. The runtime jobs consume that artifact. It does not depend on any operator machine. | None |
-| D-4 | OKLab (Codex) | Implemented locally by Codex; integrated after the commit is published. In-place guard/extension bundles are built per lab (`inplace_bundle build GUARD EXT LAB REGISTRY OUT`); they need a lab-independent release form, or must be built from signed images without Docker | In-place components need Docker and the BYOH source |
-| D-5 | ok-cluster + OKLab (Codex) | **CLI side done** (`ok installer run`, handoff above). OKLab side open: Artifact Release Mode: `artifacts.release` in `day0.yaml` (currently stops and points to D-1), bundle staging into `mgmt/artifacts/<lock stem>` from the release, and source integrity without Git (at `8364b39`: `remote.sh` lines 206 and 270–287, `lib/day0.py` line 1085 retirement pin check `git show HEAD:`, line 603 `artifacts.release` stop). The signed release tree digest replaces the Git checks. | OKLab requires a Git checkout of itself |
+| D-4 | OKLab (Codex) | **OKLab side closed** (#18). The frozen In-place package is a producer input (Codex producer); producing it in the pipeline waits for OKLab's producers to run without the `colima` Docker context. In-place guard/extension bundles are built per lab (`inplace_bundle build GUARD EXT LAB REGISTRY OUT`); they need a lab-independent release form, or must be built from signed images without Docker | In-place components need Docker and the BYOH source |
+| D-5 | ok-cluster + OKLab (Codex) | **Closed** (CLI: `ok installer run`; OKLab #19). Was: Artifact Release Mode: `artifacts.release` in `day0.yaml` (currently stops and points to D-1), bundle staging into `mgmt/artifacts/<lock stem>` from the release, and source integrity without Git (at `8364b39`: `remote.sh` lines 206 and 270–287, `lib/day0.py` line 1085 retirement pin check `git show HEAD:`, line 603 `artifacts.release` stop). The signed release tree digest replaces the Git checks. | OKLab requires a Git checkout of itself |
 | D-6 | ok-cluster / owner | Production trust root and production signing in the release pipeline (KMS or HSM key, rotation procedure) | Releases can only be development-signed |
 | D-7 | Owner | Approval of the release registry and publication | No push |
 | D-8 | Infrastructure | Native macOS runners for darwin/arm64 (and darwin/amd64) trees in the pipeline | macOS trees are built and qualified locally with `macos-proof.sh`; macOS Intel is not qualified |
@@ -149,7 +149,7 @@ runtime manifest, and the owner closes it upstream. Security checks are not rela
 
 ## Coordination with Codex (OKLab Artifact Release Mode, IG-13, IG-14)
 
-- This branch changes no OKLab file. The runtime pins OKLab `d22c5df` (PR #19 on PR #18, signed; D-2, D-4, D-5). After those PRs merge, the pin moves to the merge commit. Previous baseline: `main` @ `8364b39` (ok-lab PR #17
+- This branch changes no OKLab file. The runtime pins OKLab `main` @ `a96bf7f` (tree `f90c24f`; PR #18 and #19 merged: D-2, D-4, D-5). (ok-lab PR #17
   merged, IG-13). Later OKLab changes (D-2, D-4, D-5, IG-14) are picked up by moving `OKLAB_COMMIT` once they are
   published. Unpublished changes are not used.
 - The interface that OKLab release mode can rely on:

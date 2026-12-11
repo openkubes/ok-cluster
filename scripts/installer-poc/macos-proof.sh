@@ -3,6 +3,7 @@
 #
 #   scripts/installer-poc/macos-proof.sh
 #   OK_RUNTIME_BUNDLES=/abs/dir scripts/installer-poc/macos-proof.sh   # with frozen BYOH bundles
+#   OK_RUNTIME_REQUIRE_COMPLETE=1 additionally requires BYOH RUNTIME COMPLETE
 #
 # Phase 1 (build, uses developer tools: Go, git, curl, shasum, Xcode command line
 # tools for cc): builds a development OK CLI (-tags okinstallerdev), a runtime tree
@@ -18,7 +19,7 @@
 # except the pinned downloads, and the production trust root is not touched.
 set -euo pipefail
 
-OKLAB_COMMIT=d22c5dfd51f5198bfe680b97417ad3fca76ddbed
+OKLAB_COMMIT=a96bf7fd16eb8f7594d671961d7c2c347b5d3c80
 PBS_RELEASE=20241219
 PBS_PYTHON=3.12.8
 MAKE_VERSION=4.4.1
@@ -83,6 +84,10 @@ if clean "$work/poc/ok" installer run "$digest" /bin/sh -c true >/dev/null 2>&1;
   echo "FAIL: a command outside the release was started" >&2; exit 1
 fi
 echo "   command outside the release: refused"
+if [ "${OK_RUNTIME_REQUIRE_COMPLETE:-}" = 1 ]; then
+  echo "== Phase 2: complete BYOH runtime (--require-complete, through the verified start)"
+  clean "$work/poc/ok" installer run "$digest" python3 -I -B "$release/libexec/operator_artifacts.py" check "$release" --require-complete
+fi
 
 echo "== Phase 2: negative checks"
 revoked_trust="$work/poc/trust-root-revoked.json"
