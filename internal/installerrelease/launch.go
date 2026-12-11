@@ -38,7 +38,8 @@ type Launch struct {
 //     equal the signed statement's OKLab commit, and the runtime manifest must
 //     name this platform;
 //   - the handoff variables come only from the verified release; any inherited
-//     OK_INSTALLER_* value is removed.
+//     OK_INSTALLER_* value is removed; Python never writes bytecode into the
+//     release (PYTHONDONTWRITEBYTECODE=1).
 func PrepareLaunch(cacheRoot, indexDigest, platform string, trust TrustRoot, now time.Time,
 	command string, args []string, environ []string) (Launch, error) {
 	if !commandName.MatchString(command) {
@@ -131,6 +132,8 @@ func handoffEnv(environ []string, dir string, rec Record) []string {
 	}
 	return append(env,
 		"PATH="+bin,
+		// Release content must not write into the release; read-only modes do not stop root.
+		"PYTHONDONTWRITEBYTECODE=1",
 		handoffPrefix+"HANDOFF="+HandoffFormat,
 		handoffPrefix+"RELEASE_DIR="+dir,
 		handoffPrefix+"RELEASE_DIGEST="+rec.IndexDigest,

@@ -35,4 +35,8 @@ echo "$commit" > "$out/oklab/.oklab-commit"
 SSL_CERT_FILE=${SSL_CERT_FILE:-$("$out/python/bin/python3" -c 'from pip._vendor import certifi; print(certifi.where())')} \
   "$out/python/bin/python3" -I -B "$out/libexec/operator_artifacts.py" collect "$out" ${bundles:+"$bundles"}
 find "$out/python" -name '__pycache__' -type d -prune -exec rm -rf {} +
+# Ship the interpreter's bytecode (hash-based, never re-validated against mtimes): a Python started
+# without -B, or with -I (which ignores PYTHONDONTWRITEBYTECODE), then finds valid caches and has nothing
+# to write. Without them a run as root would write into the read-only release and invalidate its tree.
+"$out/python/bin/python3" -I -B -m compileall -f -q -j 0 --invalidation-mode unchecked-hash "$out/python/lib/python3."* >/dev/null
 echo "$commit"

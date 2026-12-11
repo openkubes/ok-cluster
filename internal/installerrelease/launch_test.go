@@ -69,7 +69,8 @@ func TestLaunchBindsTheVerifiedReleaseAndReplacesInheritedHandoff(t *testing.T) 
 	f := installedWith(t, runtimeFiles(signedCommit, signedCommit, testPlatform))
 	l, err := f.launch("hello", "PATH=/usr/bin:/bin", "HOME=/home/op",
 		"OK_INSTALLER_RELEASE_DIR=/tmp/forged", "OK_INSTALLER_OKLAB_COMMIT=bbbb", "OK_INSTALLER_EXTRA=1",
-		"MAKEFILES=/tmp/unreviewed-makefile", "BASH_ENV=/tmp/unreviewed-shell", "PYTHONPATH=/tmp/unreviewed-python")
+		"MAKEFILES=/tmp/unreviewed-makefile", "BASH_ENV=/tmp/unreviewed-shell", "PYTHONPATH=/tmp/unreviewed-python",
+		"PYTHONDONTWRITEBYTECODE=")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,6 +87,7 @@ func TestLaunchBindsTheVerifiedReleaseAndReplacesInheritedHandoff(t *testing.T) 
 		"OK_INSTALLER_OKLAB_COMMIT":    signedCommit,
 		"PATH":                         filepath.Join(l.Dir, "bin") + ":/usr/bin:/bin",
 		"HOME":                         "/home/op",
+		"PYTHONDONTWRITEBYTECODE":      "1",
 	}
 	for key, value := range want {
 		if got := envValue(l.Env, key); len(got) != 1 || got[0] != value {

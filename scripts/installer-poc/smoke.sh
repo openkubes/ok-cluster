@@ -14,6 +14,8 @@ done
 [ "$absent" = yes ] || { echo "FAIL: the proof environment still provides development tools" >&2; exit 1; }
 
 PATH="$rel/bin:$PATH"; export PATH
+# Release content never writes into the release (as root the read-only tree would not stop it).
+PYTHONDONTWRITEBYTECODE=1; export PYTHONDONTWRITEBYTECODE
 echo "== Packaged runtime"
 cat "$rel/ok-runtime.json"; echo
 python3 -B -I -c 'import sys, ssl, yaml, json, hashlib; print("python", sys.version.split()[0], "yaml", yaml.__version__, "prefix", sys.prefix)'
