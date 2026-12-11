@@ -37,6 +37,7 @@ done
 
 repo=$(cd "$(dirname "$0")/../.." && pwd -P)
 work=$(mktemp -d "${TMPDIR:-/tmp}/ok-installer-proof.XXXXXX")
+work=$(cd "$work" && pwd -P)   # macOS TMPDIR ends with "/"; the OCI reference needs a clean path
 log="$work/proof.log"
 exec > >(tee "$log") 2>&1
 echo "== Universal Installer macOS proof ($platform), evidence in $work"
