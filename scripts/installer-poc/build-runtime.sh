@@ -30,6 +30,9 @@ mkdir -p "$out/libexec" && install -m 0644 "$(dirname "$0")/operator_artifacts.p
 mkdir -p "$out/oklab"
 (cd "$oklab" && git archive --format=tar HEAD) | tar -xf - -C "$out/oklab"
 commit=$(git -C "$oklab" rev-parse HEAD)
+# Pinned OKLab: the exact commit (and, when given, its tree), never a branch.
+[ -z "${OKLAB_COMMIT:-}" ] || [ "$commit" = "$OKLAB_COMMIT" ] || { echo "build-runtime: OKLab is $commit, not $OKLAB_COMMIT" >&2; exit 1; }
+[ -z "${OKLAB_TREE:-}" ] || [ "$(git -C "$oklab" rev-parse 'HEAD^{tree}')" = "$OKLAB_TREE" ] || { echo "build-runtime: OKLab tree differs from $OKLAB_TREE" >&2; exit 1; }
 echo "$commit" > "$out/oklab/.oklab-commit"
 # macOS python-build-standalone has no CA store of its own; use pip's bundled one for the producer downloads.
 SSL_CERT_FILE=${SSL_CERT_FILE:-$("$out/python/bin/python3" -c 'from pip._vendor import certifi; print(certifi.where())')} \

@@ -149,7 +149,7 @@ runtime manifest, and the owner closes it upstream. Security checks are not rela
 
 ## Coordination with Codex (OKLab Artifact Release Mode, IG-13, IG-14)
 
-- This branch changes no OKLab file. The runtime pins OKLab `main` @ `a96bf7f` (tree `f90c24f`; PR #18 and #19 merged: D-2, D-4, D-5). (ok-lab PR #17
+- This branch changes no OKLab file. The runtime pins OKLab `main` @ `2d66917` (tree `9f976b5`; PR #18, #19 and #20 merged: D-2, D-4, D-5, IG-18 multi-cluster teardown). The pin is a full commit, never a branch. (ok-lab PR #17
   merged, IG-13). Later OKLab changes (D-2, D-4, D-5, IG-14) are picked up by moving `OKLAB_COMMIT` once they are
   published. Unpublished changes are not used.
 - The interface that OKLab release mode can rely on:
