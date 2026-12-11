@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/openkubes/ok-cluster/internal/cliux"
 	"io"
 	"os"
 	"os/exec"
@@ -180,11 +181,11 @@ func runDestroyClusterWithRuntime(ctx context.Context, arguments []string, stdou
 	if err != nil {
 		return fmt.Errorf("confirmation interrupted; no lifecycle command started: %w", err)
 	}
-	switch strings.TrimSpace(answer) {
-	case "", "no":
+	switch {
+	case strings.TrimSpace(answer) == "" || strings.TrimSpace(answer) == "no":
 		_, err := fmt.Fprintln(stdout, "Cancelled. No lifecycle command started.")
 		return err
-	case "ok":
+	case cliux.Confirm(answer, "ok"):
 	default:
 		return errors.New("confirmation must be exactly ok or no; no lifecycle command started")
 	}

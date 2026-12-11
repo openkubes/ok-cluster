@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openkubes/ok-cluster/internal/cliux"
 	"io"
 	"os"
 	"path/filepath"
@@ -66,7 +67,7 @@ func confirmConfigPaths(ctx context.Context, config localCLIConfig, path string,
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(line) != "ok" {
+	if !cliux.Confirm(line, "ok") {
 		return errors.New("configuration not saved (default is no)")
 	}
 	return nil

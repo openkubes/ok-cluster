@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/openkubes/ok-cluster/internal/cliux"
 	"io"
 	"os"
 	"path/filepath"
@@ -201,7 +202,7 @@ func runGuidedClusterUpWithRuntime(ctx context.Context, path string, stdout, std
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(answer) != "ok" {
+	if !cliux.Confirm(answer, "ok") {
 		return errors.New("cluster creation cancelled; no runner started; local preparation retained")
 	}
 	if err := ctx.Err(); err != nil {

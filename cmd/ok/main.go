@@ -672,7 +672,10 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := runContext(ctx, os.Args[1:], os.Stdout, os.Stderr); err != nil {
-		fmt.Fprintln(os.Stderr, "ERROR:", err)
+		var reported reportedError
+		if !errors.As(err, &reported) { // already shown as [FAIL]/[STOP] with its log location
+			fmt.Fprintln(os.Stderr, "ERROR:", err)
+		}
 		os.Exit(cliExitCode(err))
 	}
 }
@@ -699,6 +702,9 @@ func runContext(ctx context.Context, arguments []string, stdout, stderr io.Write
 func dispatchContext(ctx context.Context, arguments []string, stdout, stderr io.Writer) error {
 	if len(arguments) >= 1 && arguments[0] == "up" && isByohTopology(arguments[1:]) {
 		return runByohUp(arguments[1:], os.Stdin, stdout, stderr)
+	}
+	if len(arguments) >= 1 && (arguments[0] == "status" || arguments[0] == "recover" || arguments[0] == "down") && isByohTopology(arguments[1:]) {
+		return runByohSingle(arguments[0], arguments[1:], os.Stdin, stdout, stderr)
 	}
 	if len(arguments) >= 1 && arguments[0] == "init" {
 		if !isByohTopology(arguments[1:]) {
