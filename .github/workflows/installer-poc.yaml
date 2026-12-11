@@ -73,9 +73,72 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  # Producer inputs D-1 (until the signed BYOH release) and D-4: OKLab's own
+  # builders reproduce the BYOH controller, host agent and In-place Guard and
+  # Extension from the locked source commit and published image digests
+  # (REPRODUCED), and OKLab's offline verifiers accept the frozen bundles.
+  byoh-bundles:
+    name: producer BYOH bundles
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - name: Check out the pinned OKLab engine
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: openkubes/ok-lab
+          ref: ${{ env.OKLAB_COMMIT }}
+          path: oklab
+          persist-credentials: false
+
+      - name: Check out the BYOH source with its main history
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: openkubes/ok-baremetal-byoh
+          ref: main
+          fetch-depth: 0
+          path: byoh
+          persist-credentials: false
+
+      - name: Fetch the pinned kustomize (OKLab tools.env)
+        run: |
+          set -a; . oklab/scripts/mgmt/tools.env; set +a
+          curl -fsSL --proto '=https' -o "$RUNNER_TEMP/kustomize.tar.gz" \
+            "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2F${KUSTOMIZE_VERSION}/kustomize_${KUSTOMIZE_VERSION}_linux_amd64.tar.gz"
+          echo "${KUSTOMIZE_SHA256_LINUX_AMD64}  $RUNNER_TEMP/kustomize.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/kustomize.tar.gz" -C "$RUNNER_TEMP" kustomize
+          echo "${KUSTOMIZE_BINARY_SHA256_LINUX_AMD64}  $RUNNER_TEMP/kustomize" | sha256sum -c -
+
+      - name: Build and verify the frozen BYOH bundles with OKLab
+        env:
+          OK_LAB_BYOH_REPO: ${{ github.workspace }}/byoh
+          OK_LAB_KUSTOMIZE: ${{ runner.temp }}/kustomize
+          OK_LAB_DOCKER: docker
+        run: |
+          set -a; . oklab/scripts/mgmt/tools.env; set +a
+          m=oklab/scripts/mgmt b="$RUNNER_TEMP/bundles"
+          for key in BYOH_LOCK BYOH_AGENT_LOCK INPLACE_GUARD_LOCK INPLACE_EXTENSION_LOCK; do
+            lock=$(printenv "$key") sum=$(printenv "${key}_SHA256")
+            echo "$sum  $m/$lock" | sha256sum -c -
+          done
+          mkdir -p "$b"
+          python3 -I -B oklab/lib/byoh_bundle.py build "$m/$BYOH_LOCK" "$b/${BYOH_LOCK%.lock}"
+          python3 -I -B oklab/lib/byoh_bundle.py verify "$m/$BYOH_LOCK" "$b/${BYOH_LOCK%.lock}"
+          python3 -I -B oklab/lib/byoh_agent.py build "$m/$BYOH_AGENT_LOCK" "$b/${BYOH_AGENT_LOCK%.lock}"
+          python3 -I -B oklab/lib/byoh_agent.py verify "$m/$BYOH_AGENT_LOCK" "$b/${BYOH_AGENT_LOCK%.lock}"
+          python3 -I -B oklab/lib/inplace_bundle.py freeze "$m/$INPLACE_GUARD_LOCK" "$m/$INPLACE_EXTENSION_LOCK" "$b/${INPLACE_GUARD_LOCK%.lock}"
+          python3 -I -B oklab/lib/inplace_bundle.py verify-frozen "$m/$INPLACE_GUARD_LOCK" "$m/$INPLACE_EXTENSION_LOCK" "$b/${INPLACE_GUARD_LOCK%.lock}"
+
+      - name: Keep the producer input
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: producer-byoh-bundles
+          path: ${{ runner.temp }}/bundles
+          retention-days: 7
+          if-no-files-found: error
+
   proof:
     name: ${{ matrix.platform }}
-    needs: capi-bundle
+    needs: [capi-bundle, byoh-bundles]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
@@ -136,10 +199,16 @@ jobs:
           cd "make-${MAKE_VERSION}" && LDFLAGS=-static ./configure --quiet --disable-nls --without-guile && sh build.sh >/dev/null
           ./make --version | head -1; file ./make
 
-      - name: Fetch the producer input
+      - name: Fetch the producer input (CAPI)
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: producer-bundles
+          path: ${{ runner.temp }}/bundles
+
+      - name: Fetch the producer input (BYOH)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: producer-byoh-bundles
           path: ${{ runner.temp }}/bundles
 
       - name: Build the runtime tree and a signed development release
