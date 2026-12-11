@@ -15,7 +15,7 @@
 # See docs/byoh-runtime-packaging.md (dependency register D-6, D-7).
 
 variables:
-  OKLAB_COMMIT: 8364b3948e5adb39d9bddfaec9a643c32d8238ef
+  OKLAB_COMMIT: d22c5dfd51f5198bfe680b97417ad3fca76ddbed
   PBS_RELEASE: "20241219"
   PBS_PYTHON: 3.12.8
   MAKE_VERSION: 4.4.1
@@ -34,22 +34,23 @@ stages: [producer, runtime, release, verify, publish]
     esac
 
 # Producer input D-3: the frozen CAPI bundle, built with OKLab's own builder
-# (cosign signature policies of the lock) and verified offline before use.
-# Manual: it contacts the upstream registries. The builder image must provide
-# the cosign version named in the bundle provenance (OK_RELEASE_COSIGN_VERSION).
+# (digests and cosign signature policies of the lock) and accepted only by
+# OKLab's offline verify; reproducible from public inputs. Same steps as the
+# GitHub workflow job "capi-bundle".
 bundles:capi:
   stage: producer
   image: $OK_RELEASE_BUILDER_IMAGE
-  when: manual
-  allow_failure: true
-  variables:
-    OK_RELEASE_COSIGN_VERSION: v3.1.4
+  tags: [saas-linux-medium-amd64]
   script:
     - *pinned-image
-    - cosign version 2>&1 | grep -q "GitVersion:.*${OK_RELEASE_COSIGN_VERSION#v}" || { echo "STOP: cosign $OK_RELEASE_COSIGN_VERSION required"; exit 1; }
     - git init -q oklab && git -C oklab fetch -q --depth 1 https://github.com/openkubes/ok-lab "$OKLAB_COMMIT"
     - git -C oklab -c advice.detachedHead=false checkout -q FETCH_HEAD
+    # sha256 of cosign-linux-amd64 in the sigstore/cosign v3.1.4 release checksums.
+    - curl -fsSL --proto '=https' -o cosign https://github.com/sigstore/cosign/releases/download/v3.1.4/cosign-linux-amd64
+    - echo "424e2c97d0b45fd7a6b608a87f090f35633f4c23ece5f092d48bba11aaf4bbfa  cosign" | sha256sum -c -
+    - chmod 0755 cosign && export OK_LAB_COSIGN="$PWD/cosign"
     - lock=$(sed -n 's/^CAPI_LOCK=//p' oklab/scripts/mgmt/tools.env)
+    - echo "$(sed -n 's/^CAPI_LOCK_SHA256=//p' oklab/scripts/mgmt/tools.env)  oklab/scripts/mgmt/$lock" | sha256sum -c -
     - mkdir -p bundles
     - python3 -I -B oklab/lib/capi_bundle.py build "oklab/scripts/mgmt/$lock" "bundles/${lock%.lock}"
     - python3 -I -B oklab/lib/capi_bundle.py verify "oklab/scripts/mgmt/$lock" "bundles/${lock%.lock}"
@@ -63,14 +64,13 @@ bundles:capi:
   timeout: 45m
   needs:
     - job: bundles:capi
-      optional: true
       artifacts: true
   script:
     - *pinned-image
     - git init -q oklab
     - git -C oklab fetch -q --depth 1 https://github.com/openkubes/ok-lab "$OKLAB_COMMIT"
     - git -C oklab -c advice.detachedHead=false checkout -q FETCH_HEAD
-    - bash scripts/installer-poc/build-platform.sh "runtime-$PLATFORM_DIR" "$PWD/oklab" $( [ -d bundles ] && echo "$PWD/bundles" )
+    - bash scripts/installer-poc/build-platform.sh "runtime-$PLATFORM_DIR" "$PWD/oklab" "$PWD/bundles"
     - cat "runtime-$PLATFORM_DIR/ok-runtime.json"
   artifacts:
     expire_in: 7 days

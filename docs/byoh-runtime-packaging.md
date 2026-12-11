@@ -85,6 +85,28 @@ to run `ok installer verify $OK_INSTALLER_RELEASE_DIGEST --json` and compares
 the authenticated response with every identity field and the runtime location
 in the handoff. The handoff carries no secret.
 
+## Lifecycle through the OK CLI
+
+```bash
+ok installer pull <registry>/<repo>@sha256:<release>      # signed, digest-pinned
+ok init --topology byoh --release sha256:<release> --workspace /abs/mgmt
+ok up   --topology byoh --release sha256:<release> --workspace /abs/mgmt
+#   (management administrator: hosts-plan, hosts-prepare, commission, authorize in /abs/mgmt, as documented by OKLab)
+ok init --topology byoh --release sha256:<release> --workspace /abs/cluster-a --management /abs/mgmt
+ok up   --topology byoh --release sha256:<release> --workspace /abs/cluster-a
+```
+
+`ok init` runs OKLab `make init` from the verified release. `ok up` reads `kind` from the workspace `day0.yaml` and runs
+OKLab's Day-0 targets in the workspace, in order:
+
+- management: `bootstrap`;
+- workload: `bootstrap`, `reserve`, `enroll`, `provision`, `register-guard`, `protect`.
+
+Each step starts only through `ok installer run`'s launcher: the release is re-verified, the handoff is passed, and the
+runtime must be complete. Each step shows OKLab's plan and asks for OKLab's typed confirmation. After a stop, the CLI
+prints `--from <step>`, and OKLab's own `make recover` hint still applies. Paths must be absolute, clean and free of Make
+or shell metacharacters. Workspaces inside the release are refused. Same-Plane `ok up` is unchanged.
+
 ## Operator tool inventory (OKLab `8364b39`)
 
 | Tool | Used on the operator machine by | Disposition |
@@ -116,7 +138,7 @@ runtime manifest, and the owner closes it upstream. Security checks are not rela
 |---|---|---|---|
 | D-1 | ok-baremetal-byoh (Codex) | Signed BYOH release of controller, host agent and guard/extension images (PR #48, `docs/release.md`; open, unmerged, no signatures yet). Alternative: frozen `byoh_bundle` / `byoh_agent` from the release producer | `BYOH_LOCK` and `BYOH_AGENT_LOCK` bundles are absent; Day-0 builds them with Docker and the BYOH source |
 | D-2 | OKLab (Codex) | Implemented locally by Codex; integrated after the commit is published. `make init` takes the tool archives from the installer release (`stage_tool` with a release fetch; same pins, same checks) | `make init` downloads kubectl/kustomize from dl.k8s.io / GitHub |
-| D-3 | Release producer | Frozen CAPI bundle. **Integrated** as producer input (Codex handoff `capi-v1.14.4`, accepted by OKLab `capi_bundle verify`). The GitLab job `bundles:capi` produces it with OKLab's builder. | Absent only where no producer input is supplied (GitHub CI) |
+| D-3 | Release producer | **Closed.** The frozen CAPI bundle is produced reproducibly in the pipeline: GitHub job `capi-bundle` and GitLab job `bundles:capi` run OKLab `capi_bundle build` with the pinned cosign v3.1.4, then OKLab `verify`. The runtime jobs consume that artifact. It does not depend on any operator machine. | None |
 | D-4 | OKLab (Codex) | Implemented locally by Codex; integrated after the commit is published. In-place guard/extension bundles are built per lab (`inplace_bundle build GUARD EXT LAB REGISTRY OUT`); they need a lab-independent release form, or must be built from signed images without Docker | In-place components need Docker and the BYOH source |
 | D-5 | ok-cluster + OKLab (Codex) | **CLI side done** (`ok installer run`, handoff above). OKLab side open: Artifact Release Mode: `artifacts.release` in `day0.yaml` (currently stops and points to D-1), bundle staging into `mgmt/artifacts/<lock stem>` from the release, and source integrity without Git (at `8364b39`: `remote.sh` lines 206 and 270–287, `lib/day0.py` line 1085 retirement pin check `git show HEAD:`, line 603 `artifacts.release` stop). The signed release tree digest replaces the Git checks. | OKLab requires a Git checkout of itself |
 | D-6 | ok-cluster / owner | Production trust root and production signing in the release pipeline (KMS or HSM key, rotation procedure) | Releases can only be development-signed |
@@ -127,7 +149,7 @@ runtime manifest, and the owner closes it upstream. Security checks are not rela
 
 ## Coordination with Codex (OKLab Artifact Release Mode, IG-13, IG-14)
 
-- This branch changes no OKLab file. The runtime pins the qualified OKLab baseline `main` @ `8364b39` (ok-lab PR #17
+- This branch changes no OKLab file. The runtime pins OKLab `d22c5df` (PR #19 on PR #18, signed; D-2, D-4, D-5). After those PRs merge, the pin moves to the merge commit. Previous baseline: `main` @ `8364b39` (ok-lab PR #17
   merged, IG-13). Later OKLab changes (D-2, D-4, D-5, IG-14) are picked up by moving `OKLAB_COMMIT` once they are
   published. Unpublished changes are not used.
 - The interface that OKLab release mode can rely on:
@@ -152,4 +174,4 @@ runtime manifest, and the owner closes it upstream. Security checks are not rela
 5. `release:sign` and `release:publish`: manual jobs for protected `v*` tags only. They stop while the production trust
    root is empty (D-6) and publication is not authorized (D-7).
 
-Builder and verification images must be pinned by digest; the jobs refuse anything else.
+Builder and verification images must be pinned by digest; the jobs refuse anything else. Production signing and trust root approval: [installer-release-signing.md](installer-release-signing.md).
