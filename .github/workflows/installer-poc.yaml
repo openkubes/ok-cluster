@@ -1,10 +1,10 @@
 name: Universal Installer proof of concept
 
-# Builds a development installer release per platform (ephemeral signing key,
-# never published), installs it with a development build of the OK CLI and
-# runs the packaged runtime where Python, Make, Git, Go and Docker are absent:
-# Linux inside a debian:bookworm-slim container without network, macOS with a
-# PATH that contains only base-system tools. No registry push, no cluster.
+# Builds a development installer release per Linux platform (ephemeral signing
+# key, never published), installs it with a development build of the OK CLI and
+# runs the packaged runtime inside a debian:bookworm-slim container without
+# network, where Python, Make, Git, Go and Docker are absent. No registry push,
+# no cluster. The macOS proof runs locally: scripts/installer-poc/macos-proof.sh.
 
 "on":
   pull_request:
@@ -46,14 +46,6 @@ jobs:
             platform: linux/arm64
             triple: aarch64-unknown-linux-gnu
             python_sha256: a62471474659e7aed1f96a5526d535f5b04fe0db631992974b5c10ee7c0e2999
-          - runner: macos-14
-            platform: darwin/arm64
-            triple: aarch64-apple-darwin
-            python_sha256: f6a470078ddebdecfc94c8de65d4cab8ac06ef0d78e5388d3499463c0dccca93
-          - runner: macos-13
-            platform: darwin/amd64
-            triple: x86_64-apple-darwin
-            python_sha256: ab7a99c78c8afaf74e4ee2d2c696bb47b08ac76836608279729665a9162feb46
     steps:
       - name: Check out source without credentials
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -96,9 +88,8 @@ jobs:
           curl -fsSL -o make.tar.gz "https://ftp.gnu.org/gnu/make/make-${MAKE_VERSION}.tar.gz"
           echo "${MAKE_SHA256}  make.tar.gz" | shasum -a 256 -c -
           tar -xzf make.tar.gz
-          # Linux: static, so the runtime does not depend on the build host's glibc version.
-          ldflags=""; [ "$RUNNER_OS" != Linux ] || ldflags="-static"
-          cd "make-${MAKE_VERSION}" && LDFLAGS="$ldflags" ./configure --quiet --disable-nls --without-guile && sh build.sh >/dev/null
+          # Static, so the runtime does not depend on the build host's glibc version.
+          cd "make-${MAKE_VERSION}" && LDFLAGS=-static ./configure --quiet --disable-nls --without-guile && sh build.sh >/dev/null
           ./make --version | head -1; file ./make
 
       - name: Build the runtime tree and a signed development release
@@ -112,7 +103,6 @@ jobs:
           du -sh "$RUNNER_TEMP/runtime" "$RUNNER_TEMP/poc/layout"
 
       - name: Linux proof in a clean container without network
-        if: runner.os == 'Linux'
         run: |
           docker run --rm --network none -v "$RUNNER_TEMP/poc:/poc:ro" \
             -e XDG_DATA_HOME=/tmp/okdata -e OK_INSTALLER_DEV_TRUST_ROOT=/poc/trust-root.json -e DIGEST \
@@ -121,17 +111,6 @@ jobs:
               /poc/ok installer pull "oci-layout:/poc/layout@$DIGEST" | head -1
               /poc/ok installer verify "$DIGEST" >/dev/null
               sh /poc/smoke.sh "$(ls -d /tmp/okdata/ok/installer/releases/sha256-*/*-*)"'
-
-      - name: macOS proof with base-system tools only
-        if: runner.os == 'macOS'
-        run: |
-          base="$RUNNER_TEMP/basebin"; mkdir -p "$base"
-          for tool in head tail mktemp sed dirname readlink uname tr env grep sort printf; do ln -s "/usr/bin/$tool" "$base/$tool"; done
-          env -i HOME="$RUNNER_TEMP/home" XDG_DATA_HOME="$RUNNER_TEMP/okdata" TMPDIR="$RUNNER_TEMP" \
-            OK_INSTALLER_DEV_TRUST_ROOT="$RUNNER_TEMP/poc/trust-root.json" PATH="/bin:/usr/sbin:/sbin:$base" sh -euc '
-              "$0/ok" installer pull "oci-layout:$0/layout@'"$DIGEST"'"
-              "$0/ok" installer verify "'"$DIGEST"'" >/dev/null
-              sh "$0/smoke.sh" "$(ls -d "$XDG_DATA_HOME"/ok/installer/releases/sha256-*/*-*)"' "$RUNNER_TEMP/poc"
 
       - name: Operator-machine tools on this runner image (report only)
         run: |

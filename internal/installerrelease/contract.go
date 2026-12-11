@@ -8,7 +8,8 @@
 //     layers are gzip-compressed tar archives of one runtime tree.
 //   - The release statement is an in-toto Statement v1 with predicate type
 //     PredicateType. Its single subject is the index digest; the predicate
-//     names the version, the OKLab source and every platform manifest digest.
+//     names the version, the OKLab source and, per platform, the manifest
+//     digest and the digest of the unpacked runtime tree.
 //   - The statement is signed in a DSSE envelope. The envelope is the single
 //     layer of a signature manifest whose subject is the index; the manifest is
 //     published under the tag "sha256-<index hex>.okrel".
@@ -92,10 +93,18 @@ type StatementSubject struct {
 }
 
 type ReleasePredicate struct {
-	Product   string            `json:"product"`
-	Version   string            `json:"version"`
-	OKLab     SourceReference   `json:"oklab"`
-	Platforms map[string]string `json:"platforms"` // "os/arch" -> manifest digest
+	Product   string                     `json:"product"`
+	Version   string                     `json:"version"`
+	OKLab     SourceReference            `json:"oklab"`
+	Platforms map[string]PlatformRuntime `json:"platforms"` // key "os/arch"
+}
+
+// PlatformRuntime binds one platform to its manifest and to the digest of the
+// unpacked runtime tree (see treeDigest), so an installed release can be
+// re-verified against the signature at any time.
+type PlatformRuntime struct {
+	Manifest string `json:"manifest"`
+	Tree     string `json:"tree"`
 }
 
 type SourceReference struct {
@@ -125,9 +134,9 @@ func ParseStatement(payload []byte, indexDigest string) (Statement, error) {
 	if len(p.Platforms) == 0 {
 		return Statement{}, fmt.Errorf("release statement lists no platform")
 	}
-	for platform, digest := range p.Platforms {
-		if !platformPattern.MatchString(platform) || !digestPattern.MatchString(digest) {
-			return Statement{}, fmt.Errorf("release statement has invalid platform entry %q=%q", platform, digest)
+	for platform, rt := range p.Platforms {
+		if !platformPattern.MatchString(platform) || !digestPattern.MatchString(rt.Manifest) || !digestPattern.MatchString(rt.Tree) {
+			return Statement{}, fmt.Errorf("release statement has invalid platform entry %q", platform)
 		}
 	}
 	return s, nil
@@ -153,8 +162,8 @@ func PlatformManifest(index Index, s Statement, platform string) (Descriptor, er
 	if len(seen) != len(s.Predicate.Platforms) {
 		return Descriptor{}, fmt.Errorf("release index and signed statement list different platforms")
 	}
-	for key, digest := range s.Predicate.Platforms {
-		if seen[key].Digest != digest {
+	for key, rt := range s.Predicate.Platforms {
+		if seen[key].Digest != rt.Manifest {
 			return Descriptor{}, fmt.Errorf("platform %s: index digest differs from the signed statement", key)
 		}
 	}

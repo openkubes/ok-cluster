@@ -105,8 +105,11 @@ func Pull(ref Reference, opts Options) (Result, error) {
 		return Result{}, err
 	}
 
-	// 3. Reuse a verified installation of the same release.
-	if rec, dir, err := Verify(opts.CacheRoot, ref.Digest, opts.Platform); err == nil {
+	signedRuntime := statement.Predicate.Platforms[opts.Platform]
+
+	// 3. Reuse an installation of the same release only after it verifies
+	// against its stored signature under the current trust root.
+	if rec, dir, err := Verify(opts.CacheRoot, ref.Digest, opts.Platform, opts.Trust, opts.Now()); err == nil {
 		return Result{Record: rec, Directory: dir, AlreadyHere: true}, nil
 	} else if _, statErr := os.Lstat(releaseDir(opts.CacheRoot, ref.Digest, opts.Platform)); statErr == nil {
 		return Result{}, fmt.Errorf("%w; remove it deliberately before pulling again", err)
@@ -165,8 +168,11 @@ func Pull(ref Reference, opts Options) (Result, error) {
 		}
 	}
 
-	// 5. Seal, record, rename.
+	// 5. Compare with the signed tree digest, seal, record, rename.
 	digest, err := treeDigest(tree)
+	if err == nil && "sha256:"+digest != signedRuntime.Tree {
+		err = fmt.Errorf("unpacked runtime tree sha256:%s differs from the signed %s", digest, signedRuntime.Tree)
+	}
 	if err == nil {
 		err = sealTree(tree)
 	}
@@ -186,6 +192,10 @@ func Pull(ref Reference, opts Options) (Result, error) {
 		cleanup()
 		return Result{}, err
 	}
+	if err := os.WriteFile(filepath.Join(tree, envelopeName), envelope, 0o444); err != nil {
+		cleanup()
+		return Result{}, err
+	}
 	if err := os.WriteFile(filepath.Join(tree, recordName), append(data, '\n'), 0o444); err != nil {
 		cleanup()
 		return Result{}, err
@@ -201,7 +211,7 @@ func Pull(ref Reference, opts Options) (Result, error) {
 	if err := os.Chmod(final, 0o555); err != nil {
 		return Result{}, err
 	}
-	rec, dir, err := Verify(opts.CacheRoot, ref.Digest, opts.Platform)
+	rec, dir, err := Verify(opts.CacheRoot, ref.Digest, opts.Platform, opts.Trust, opts.Now())
 	if err != nil {
 		return Result{}, err
 	}

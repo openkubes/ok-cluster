@@ -14,11 +14,14 @@ import (
 	"time"
 )
 
-const recordName = ".ok-installer-release.json"
+const (
+	recordName   = ".ok-installer-release.json"
+	envelopeName = ".ok-installer-release.dsse.json"
+)
 
-// Record describes one installed release runtime. It is written last, after
-// the tree is complete and read-only; a directory without a valid record is
-// never used.
+// Record describes one installed release runtime for display. It is not a
+// trust anchor: Verify re-checks the stored signed envelope against the
+// current trust root and compares the tree with the signed tree digest.
 type Record struct {
 	Format          string    `json:"format"`
 	Reference       string    `json:"reference"`
@@ -77,7 +80,7 @@ func releaseDir(cacheRoot, indexDigest, platform string) string {
 	return filepath.Join(cacheRoot, strings.Replace(indexDigest, ":", "-", 1), strings.Replace(platform, "/", "-", 1))
 }
 
-// treeDigest hashes every entry below root except the record: path, type,
+// treeDigest hashes every entry below root except the record and envelope: path, type,
 // executable bit, and file content or symlink target, in sorted order.
 func treeDigest(root string) (string, error) {
 	type entry struct{ path, line string }
@@ -88,7 +91,7 @@ func treeDigest(root string) (string, error) {
 		}
 		rel, _ := filepath.Rel(root, p)
 		rel = filepath.ToSlash(rel)
-		if rel == "." || rel == recordName {
+		if rel == "." || rel == recordName || rel == envelopeName {
 			return nil
 		}
 		info, err := os.Lstat(p)
@@ -171,8 +174,11 @@ func sealTree(root string) error {
 	return nil
 }
 
-// Verify checks an installed release: record format, location and tree digest.
-func Verify(cacheRoot, indexDigest, platform string) (Record, string, error) {
+// Verify checks an installed release against its signature, not against the
+// local record: the stored DSSE envelope must still be signed by the current
+// trust root at now (revoked or expired keys fail), must name this index and
+// platform, and the tree on disk must hash to the signed tree digest.
+func Verify(cacheRoot, indexDigest, platform string, trust TrustRoot, now time.Time) (Record, string, error) {
 	if !digestPattern.MatchString(indexDigest) {
 		return Record{}, "", fmt.Errorf("release digest must be sha256:<64 hex>")
 	}
@@ -184,25 +190,52 @@ func Verify(cacheRoot, indexDigest, platform string) (Record, string, error) {
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return Record{}, "", fmt.Errorf("release directory %s is not a real directory", dir)
 	}
-	data, err := os.ReadFile(filepath.Join(dir, recordName))
+	envelope, err := readRegular(filepath.Join(dir, envelopeName), 4<<20)
 	if err != nil {
-		return Record{}, "", fmt.Errorf("release %s has no install record; it is incomplete", indexDigest)
+		return Record{}, "", fmt.Errorf("release %s has no stored signature; it is incomplete: %w", indexDigest, err)
 	}
-	var rec Record
-	if err := decodeStrict(data, &rec); err != nil || rec.Format != recordFormat {
-		return Record{}, "", fmt.Errorf("release %s has an invalid install record", indexDigest)
+	payload, signers, err := trust.VerifyEnvelope(envelope, now)
+	if err != nil {
+		return Record{}, "", fmt.Errorf("installed release %s: %w", indexDigest, err)
 	}
-	if rec.IndexDigest != indexDigest || rec.Platform != platform {
-		return Record{}, "", fmt.Errorf("release record does not belong to %s %s", indexDigest, platform)
+	statement, err := ParseStatement(payload, indexDigest)
+	if err != nil {
+		return Record{}, "", fmt.Errorf("installed release %s: %w", indexDigest, err)
+	}
+	signed, ok := statement.Predicate.Platforms[platform]
+	if !ok {
+		return Record{}, "", fmt.Errorf("installed release %s is not signed for %s", indexDigest, platform)
 	}
 	got, err := treeDigest(dir)
 	if err != nil {
 		return Record{}, "", err
 	}
-	if got != rec.TreeSHA256 {
-		return Record{}, "", fmt.Errorf("release %s was modified after installation (tree %s, recorded %s); it is not used", indexDigest, got, rec.TreeSHA256)
+	if "sha256:"+got != signed.Tree {
+		return Record{}, "", fmt.Errorf("release %s was modified after installation (tree sha256:%s, signed %s); it is not used", indexDigest, got, signed.Tree)
 	}
+	data, err := readRegular(filepath.Join(dir, recordName), 1<<20)
+	if err != nil {
+		return Record{}, "", fmt.Errorf("release %s has no install record", indexDigest)
+	}
+	var rec Record
+	if err := decodeStrict(data, &rec); err != nil || rec.Format != recordFormat || rec.IndexDigest != indexDigest ||
+		rec.Platform != platform || rec.ManifestDigest != signed.Manifest || rec.Version != statement.Predicate.Version ||
+		rec.OKLabCommit != statement.Predicate.OKLab.Commit || "sha256:"+rec.TreeSHA256 != signed.Tree {
+		return Record{}, "", fmt.Errorf("release %s has an install record that differs from its signed statement", indexDigest)
+	}
+	rec.SignedBy = signers
 	return rec, dir, nil
+}
+
+func readRegular(path string, limit int64) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > limit {
+		return nil, fmt.Errorf("%s is not a bounded regular file", filepath.Base(path))
+	}
+	return os.ReadFile(path)
 }
 
 // List returns the installed releases for platform (records only, unverified).

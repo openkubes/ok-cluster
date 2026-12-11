@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"runtime"
+	"time"
 
 	"github.com/openkubes/ok-cluster/internal/installerrelease"
 )
@@ -22,7 +23,9 @@ const installerUsage = `usage:
 
 Releases are accepted only by digest and only when signed by a key of this
 CLI's compiled-in trust root. They are unpacked read-only into
-$XDG_DATA_HOME/ok/installer/releases (default ~/.local/share/...).`
+$XDG_DATA_HOME/ok/installer/releases (default ~/.local/share/...). Verify and
+reuse re-check the stored signature with the current trust root and compare
+the installed tree with the signed tree digest.`
 
 // installerTrustRoot is replaced only in development builds (build tag
 // okinstallerdev); production builds always use the compiled-in trust root.
@@ -73,7 +76,11 @@ func runInstaller(arguments []string, stdout, stderr io.Writer) error {
 		if len(arguments) != 2 {
 			return errors.New(installerUsage)
 		}
-		rec, dir, err := installerrelease.Verify(cache, arguments[1], platform)
+		trust, err := installerTrustRoot()
+		if err != nil {
+			return err
+		}
+		rec, dir, err := installerrelease.Verify(cache, arguments[1], platform, trust, time.Now())
 		if err != nil {
 			return err
 		}

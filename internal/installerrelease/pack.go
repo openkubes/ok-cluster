@@ -58,7 +58,7 @@ func PackLayout(in PackInput, out string) (string, error) {
 	sort.Strings(platforms)
 	index := Index{SchemaVersion: 2, MediaType: IndexMediaType}
 	predicate := ReleasePredicate{Product: Product, Version: in.Version,
-		OKLab: SourceReference{Repository: in.OKLabRepo, Commit: in.OKLabCommit}, Platforms: map[string]string{}}
+		OKLab: SourceReference{Repository: in.OKLabRepo, Commit: in.OKLabCommit}, Platforms: map[string]PlatformRuntime{}}
 	for _, p := range platforms {
 		layer, err := tarGzTree(in.Trees[p])
 		if err != nil {
@@ -77,7 +77,11 @@ func PackLayout(in PackInput, out string) (string, error) {
 		osName, arch, _ := strings.Cut(p, "/")
 		index.Manifests = append(index.Manifests, Descriptor{MediaType: ManifestMediaType, Digest: manifestDigest,
 			Size: int64(len(manifest)), Platform: &Platform{OS: osName, Architecture: arch}})
-		predicate.Platforms[p] = manifestDigest
+		tree, err := treeDigest(in.Trees[p])
+		if err != nil {
+			return "", fmt.Errorf("%s: %w", p, err)
+		}
+		predicate.Platforms[p] = PlatformRuntime{Manifest: manifestDigest, Tree: "sha256:" + tree}
 	}
 	indexBytes, _ := json.Marshal(index)
 	indexDigest, err := put(indexBytes)

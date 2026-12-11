@@ -6,6 +6,9 @@ import (
 	"compress/gzip"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -148,7 +151,7 @@ func TestVerifyDetectsModifiedCacheAndPullRefusesIt(t *testing.T) {
 	if err := os.WriteFile(target, []byte("tampered\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := Verify(f.cache, f.digest, testPlatform); err == nil || !strings.Contains(err.Error(), "modified") {
+	if _, _, err := Verify(f.cache, f.digest, testPlatform, f.trust, testNow); err == nil || !strings.Contains(err.Error(), "modified") {
 		t.Fatalf("Verify: %v", err)
 	}
 	if _, err := Pull(f.ref(t), f.opts()); err == nil || !strings.Contains(err.Error(), "remove it deliberately") {
@@ -397,11 +400,140 @@ func TestRegistrySourceWithBearerChallenge(t *testing.T) {
 func TestStatementMustNameThePinnedIndex(t *testing.T) {
 	payload, _ := json.Marshal(Statement{Type: StatementType, PredicateType: PredicateType,
 		Subject:   []StatementSubject{{Name: "x", Digest: map[string]string{"sha256": strings.Repeat("1", 64)}}},
-		Predicate: ReleasePredicate{Product: Product, Version: "v1.0.0", OKLab: SourceReference{"https://x", strings.Repeat("a", 40)}, Platforms: map[string]string{testPlatform: "sha256:" + strings.Repeat("2", 64)}}})
+		Predicate: ReleasePredicate{Product: Product, Version: "v1.0.0", OKLab: SourceReference{"https://x", strings.Repeat("a", 40)}, Platforms: map[string]PlatformRuntime{testPlatform: {Manifest: "sha256:" + strings.Repeat("2", 64), Tree: "sha256:" + strings.Repeat("4", 64)}}}})
 	if _, err := ParseStatement(payload, "sha256:"+strings.Repeat("3", 64)); err == nil {
 		t.Fatal("statement for another index accepted")
 	}
 	if _, err := ParseStatement(payload, "sha256:"+strings.Repeat("1", 64)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// tamper rewrites oklab/Makefile in an installed release.
+func tamper(t *testing.T, dir string) {
+	t.Helper()
+	target := filepath.Join(dir, "oklab", "Makefile")
+	os.Chmod(dir, 0o755)
+	os.Chmod(filepath.Dir(target), 0o755)
+	os.Chmod(target, 0o644)
+	if err := os.WriteFile(target, []byte("tampered\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestVerifyIgnoresAConsistentlyForgedInstallRecord(t *testing.T) {
+	f := newFixture(t)
+	res, err := Pull(f.ref(t), f.opts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tamper(t, res.Directory)
+	forged, err := treeDigest(res.Directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := res.Record
+	rec.TreeSHA256 = forged
+	data, _ := json.MarshalIndent(rec, "", "  ")
+	os.Chmod(filepath.Join(res.Directory, recordName), 0o644)
+	if err := os.WriteFile(filepath.Join(res.Directory, recordName), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Verify(f.cache, f.digest, testPlatform, f.trust, testNow); err == nil || !strings.Contains(err.Error(), "modified") {
+		t.Fatalf("runtime and record forged together were accepted: %v", err)
+	}
+	if _, err := Pull(f.ref(t), f.opts()); err == nil {
+		t.Fatal("pull reused a forged installation")
+	}
+}
+
+func TestVerifyRejectsAReplacedStoredSignature(t *testing.T) {
+	f := newFixture(t)
+	res, err := Pull(f.ref(t), f.opts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(res.Directory, envelopeName)
+	envelope, _ := os.ReadFile(path)
+	var env Envelope
+	json.Unmarshal(envelope, &env)
+	payload, _ := base64.StdEncoding.DecodeString(env.Payload)
+	forged, _ := SignEnvelope(payload, newKey(t)) // same statement, attacker key
+	os.Chmod(res.Directory, 0o755)
+	os.Chmod(path, 0o644)
+	os.WriteFile(path, forged, 0o644)
+	if _, _, err := Verify(f.cache, f.digest, testPlatform, f.trust, testNow); err == nil || !strings.Contains(err.Error(), "not trusted") {
+		t.Fatalf("envelope signed by an unknown key accepted: %v", err)
+	}
+}
+
+func TestCacheIsNotReusedAfterTheSigningKeyIsRevoked(t *testing.T) {
+	f := newFixture(t)
+	if _, err := Pull(f.ref(t), f.opts()); err != nil {
+		t.Fatal(err)
+	}
+	revoked := trustFor(t, f.key)
+	revoked.Keys[0].Revoked = true
+	if _, _, err := Verify(f.cache, f.digest, testPlatform, revoked, testNow); err == nil || !strings.Contains(err.Error(), "not trusted") {
+		t.Fatalf("installed release verified with a revoked key: %v", err)
+	}
+	opts := f.opts()
+	opts.Trust = revoked
+	if _, err := Pull(f.ref(t), opts); err == nil || !strings.Contains(err.Error(), "not trusted") {
+		t.Fatalf("pull reused a release signed only by a revoked key: %v", err)
+	}
+	expired := trustFor(t, f.key)
+	if _, _, err := Verify(f.cache, f.digest, testPlatform, expired, expired.Keys[0].NotAfter.Add(time.Second)); err == nil {
+		t.Fatal("installed release verified after its only key expired")
+	}
+}
+
+// resign replaces the layout's signature with one over a mutated statement.
+func resign(t *testing.T, f fixture, mutate func(*Statement)) {
+	t.Helper()
+	src, err := newLayoutSource(f.layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sigDigest, _ := src.resolveTag(signatureTag(f.digest), "")
+	blob := func(d string) string {
+		return filepath.Join(f.layout, "blobs", "sha256", strings.TrimPrefix(d, "sha256:"))
+	}
+	var sig Manifest
+	data, _ := os.ReadFile(blob(sigDigest))
+	json.Unmarshal(data, &sig)
+	data, _ = os.ReadFile(blob(sig.Layers[0].Digest))
+	var env Envelope
+	json.Unmarshal(data, &env)
+	payload, _ := base64.StdEncoding.DecodeString(env.Payload)
+	var st Statement
+	json.Unmarshal(payload, &st)
+	mutate(&st)
+	payload, _ = json.Marshal(st)
+	envelope, _ := SignEnvelope(payload, f.key)
+	sum := sha256.Sum256(envelope)
+	envDigest := "sha256:" + hex.EncodeToString(sum[:])
+	os.WriteFile(blob(envDigest), envelope, 0o644)
+	sig.Layers[0].Digest, sig.Layers[0].Size = envDigest, int64(len(envelope))
+	manifest, _ := json.Marshal(sig)
+	sum = sha256.Sum256(manifest)
+	newSig := "sha256:" + hex.EncodeToString(sum[:])
+	os.WriteFile(blob(newSig), manifest, 0o644)
+	top, _ := os.ReadFile(filepath.Join(f.layout, "index.json"))
+	os.WriteFile(filepath.Join(f.layout, "index.json"), []byte(strings.Replace(string(top), sigDigest, newSig, 1)), 0o644)
+}
+
+func TestPullRefusesARuntimeThatDiffersFromTheSignedTree(t *testing.T) {
+	f := newFixture(t)
+	resign(t, f, func(s *Statement) {
+		rt := s.Predicate.Platforms[testPlatform]
+		rt.Tree = "sha256:" + strings.Repeat("0", 64)
+		s.Predicate.Platforms[testPlatform] = rt
+	})
+	if _, err := Pull(f.ref(t), f.opts()); err == nil || !strings.Contains(err.Error(), "differs from the signed") {
+		t.Fatalf("runtime with a different signed tree accepted: %v", err)
+	}
+	if _, err := os.Stat(releaseDir(f.cache, f.digest, testPlatform)); !os.IsNotExist(err) {
+		t.Fatal("mismatching runtime was installed")
 	}
 }
