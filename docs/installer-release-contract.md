@@ -61,9 +61,11 @@ Accepted: regular files, directories, relative symlinks whose target stays in th
 | Docker (Colima on macOS) | local reproduction of BYOH binaries (`byoh_agent.py`, `byoh_bundle.py`, `inplace_bundle.py`) in `artifacts.developmentSource` mode | signed, pre-reproduced BYOH release artifacts (`artifacts.release`), verified by the CLI |
 | Git | fetching the BYOH development source | same |
 | kind | runs on the management **host** over SSH, not on the operator machine | none needed |
-| kubectl, kustomize | downloaded by `make init` | ship in the runtime tree |
+| kubectl, kustomize | downloaded by `make init` | shipped in the runtime tree (`artifacts/tools/`); `make init` release fetch pending (D-2) |
 | OpenSSH client (`ssh`, `ssh-keygen`, `scp`), `openssl`, `curl`, `tar`, `shasum`/`sha256sum`, `bash` | OKLab helpers | OS prerequisites on macOS; on minimal Linux they must be present or shipped |
 | `gpg` | air-gap mirror tooling only | out of scope for standalone install |
+
+The complete BYOH runtime, its operator tool inventory and the dependency register are in [byoh-runtime-packaging.md](byoh-runtime-packaging.md).
 
 ## Not in this proof of concept
 

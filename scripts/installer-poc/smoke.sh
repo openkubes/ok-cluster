@@ -27,6 +27,9 @@ chmod -R u+w "$scratch"
 (cd "$scratch" && python3 -B tests/test_provision_inputs.py 2>&1 | tail -3)
 rm -rf "$scratch"
 
+echo "== BYOH operator artifacts, re-verified offline with OKLab's own checks"
+python3 -I -B "$rel/libexec/operator_artifacts.py" check "$rel"
+
 echo "== Remaining operator-machine tools used by OKLab (report only)"
 for tool in sh bash ssh ssh-keygen scp openssl curl tar shasum sha256sum gpg kubectl kustomize kind; do
   if command -v "$tool" >/dev/null 2>&1; then echo "  present $tool"; else echo "  missing $tool"; fi
