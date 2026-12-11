@@ -1,0 +1,122 @@
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"runtime"
+
+	"github.com/openkubes/ok-cluster/internal/installerrelease"
+)
+
+// ok installer: fetch, verify and list signed Universal Installer releases in
+// the private release cache. Proof of concept (docs/installer-release-contract.md):
+// it never executes release content and changes no cluster or host.
+
+const installerUsage = `usage:
+  ok installer pull <registry>/<repository>@sha256:<digest> [--version vX.Y.Z]
+  ok installer pull oci-layout:/absolute/path@sha256:<digest> [--version vX.Y.Z]
+  ok installer verify sha256:<digest>
+  ok installer list
+
+Releases are accepted only by digest and only when signed by a key of this
+CLI's compiled-in trust root. They are unpacked read-only into
+$XDG_DATA_HOME/ok/installer/releases (default ~/.local/share/...).`
+
+// installerTrustRoot is replaced only in development builds (build tag
+// okinstallerdev); production builds always use the compiled-in trust root.
+var installerTrustRoot = installerrelease.EmbeddedTrustRoot
+
+func runInstaller(arguments []string, stdout, stderr io.Writer) error {
+	if len(arguments) == 0 || isHelpArgument(arguments[0]) {
+		fmt.Fprintln(stdout, installerUsage)
+		return nil
+	}
+	platform := runtime.GOOS + "/" + runtime.GOARCH
+	cache, err := installerrelease.DefaultCacheRoot()
+	if err != nil {
+		return err
+	}
+	switch arguments[0] {
+	case "pull":
+		flags := flag.NewFlagSet("ok installer pull", flag.ContinueOnError)
+		flags.SetOutput(stderr)
+		version := flags.String("version", "", "require this release version in addition to the digest")
+		reference, rest := splitInstallerReference(arguments[1:])
+		if err := flags.Parse(rest); err != nil {
+			return err
+		}
+		if reference == "" || flags.NArg() != 0 {
+			return errors.New(installerUsage)
+		}
+		ref, err := installerrelease.ParseReference(reference)
+		if err != nil {
+			return err
+		}
+		trust, err := installerTrustRoot()
+		if err != nil {
+			return err
+		}
+		res, err := installerrelease.Pull(ref, installerrelease.Options{CacheRoot: cache, Platform: platform,
+			ExpectedVersion: *version, Trust: trust})
+		if err != nil {
+			return err
+		}
+		state := "installed"
+		if res.AlreadyHere {
+			state = "already installed and verified"
+		}
+		printInstallerRecord(stdout, state, res.Record, res.Directory)
+		return nil
+	case "verify":
+		if len(arguments) != 2 {
+			return errors.New(installerUsage)
+		}
+		rec, dir, err := installerrelease.Verify(cache, arguments[1], platform)
+		if err != nil {
+			return err
+		}
+		printInstallerRecord(stdout, "verified", rec, dir)
+		return nil
+	case "list":
+		if len(arguments) != 1 {
+			return errors.New(installerUsage)
+		}
+		records, err := installerrelease.List(cache, platform)
+		if err != nil {
+			return err
+		}
+		if len(records) == 0 {
+			fmt.Fprintf(stdout, "No installer release for %s in %s\n", platform, cache)
+		}
+		for _, rec := range records {
+			fmt.Fprintf(stdout, "%s  %s  oklab %s  (unverified listing; run ok installer verify)\n", rec.IndexDigest, rec.Version, rec.OKLabCommit[:12])
+		}
+		return nil
+	}
+	return fmt.Errorf("unknown installer command %q\n%s", arguments[0], installerUsage)
+}
+
+// splitInstallerReference takes the first non-flag argument as the reference,
+// so "pull <ref> --version v1" and "pull --version v1 <ref>" both work.
+func splitInstallerReference(arguments []string) (string, []string) {
+	for i := 0; i < len(arguments); i++ {
+		a := arguments[i]
+		if a == "--version" || a == "-version" {
+			i++
+			continue
+		}
+		if len(a) > 0 && a[0] != '-' {
+			rest := append(append([]string{}, arguments[:i]...), arguments[i+1:]...)
+			return a, rest
+		}
+	}
+	return "", arguments
+}
+
+func printInstallerRecord(w io.Writer, state string, rec installerrelease.Record, dir string) {
+	fmt.Fprintf(w, "Installer release %s\n", state)
+	fmt.Fprintf(w, "  version:   %s\n  release:   %s\n  platform:  %s (%s)\n  oklab:     %s\n  signed by: %v\n  tree:      sha256:%s\n  directory: %s\n",
+		rec.Version, rec.IndexDigest, rec.Platform, rec.ManifestDigest, rec.OKLabCommit, rec.SignedBy, rec.TreeSHA256, dir)
+}

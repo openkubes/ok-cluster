@@ -1,0 +1,45 @@
+package main
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+)
+
+func TestInstallerHelpAndPinnedReferences(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if err := run([]string{"installer", "--help"}, &out, &errOut); err != nil || !strings.Contains(out.String(), "ok installer pull") {
+		t.Fatalf("help: %v %q", err, out.String())
+	}
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	for _, ref := range []string{"ghcr.io/openkubes/ok-installer:v1.0.0", "ghcr.io/openkubes/ok-installer@sha256:abc"} {
+		err := run([]string{"installer", "pull", ref}, &out, &errOut)
+		if err == nil || !strings.Contains(err.Error(), "pinned by digest") {
+			t.Fatalf("%s: %v", ref, err)
+		}
+	}
+}
+
+func TestInstallerProductionBuildTrustsNoKeyYet(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	var out, errOut bytes.Buffer
+	err := run([]string{"installer", "pull", "oci-layout:/nonexistent@sha256:" + strings.Repeat("0", 64)}, &out, &errOut)
+	if err == nil {
+		t.Fatal("pull from a missing layout succeeded")
+	}
+	root, err := installerTrustRoot()
+	if err != nil || len(root.Keys) != 0 {
+		t.Fatalf("production trust root must be empty until a signing key is approved: %v %+v", err, root)
+	}
+}
+
+func TestInstallerVerifyAndListEmptyCache(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	var out, errOut bytes.Buffer
+	if err := run([]string{"installer", "list"}, &out, &errOut); err != nil || !strings.Contains(out.String(), "No installer release") {
+		t.Fatalf("list: %v %q", err, out.String())
+	}
+	if err := run([]string{"installer", "verify", "sha256:" + strings.Repeat("0", 64)}, &out, &errOut); err == nil {
+		t.Fatal("verify of a missing release succeeded")
+	}
+}

@@ -1,0 +1,137 @@
+name: Universal Installer proof of concept
+
+# Builds a development installer release per platform (ephemeral signing key,
+# never published), installs it with a development build of the OK CLI and
+# runs the packaged runtime where Python, Make, Git, Go and Docker are absent:
+# Linux inside a debian:bookworm-slim container without network, macOS with a
+# PATH that contains only base-system tools. No registry push, no cluster.
+
+"on":
+  pull_request:
+    paths:
+      - "internal/installerrelease/**"
+      - "cmd/ok/installer*.go"
+      - "scripts/installer-poc/**"
+      - ".github/workflows/installer-poc.yaml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installer-poc-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  OKLAB_COMMIT: ba0d4afab6ad9b5419798d3a603ec4a683f644d8
+  PBS_RELEASE: "20241219"
+  PBS_PYTHON: 3.12.8
+  MAKE_VERSION: 4.4.1
+  MAKE_SHA256: dd16fb1d67bfab79a72f5e8390735c49e3e8e70b4945a15ab1f81ddb78658fb3
+
+jobs:
+  proof:
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux/amd64
+            triple: x86_64-unknown-linux-gnu
+            python_sha256: e172c063cdad4ab016f78834b1ef9fedfac80aae08918188fe6ebb3b325ce347
+          - runner: ubuntu-24.04-arm
+            platform: linux/arm64
+            triple: aarch64-unknown-linux-gnu
+            python_sha256: a62471474659e7aed1f96a5526d535f5b04fe0db631992974b5c10ee7c0e2999
+          - runner: macos-14
+            platform: darwin/arm64
+            triple: aarch64-apple-darwin
+            python_sha256: f6a470078ddebdecfc94c8de65d4cab8ac06ef0d78e5388d3499463c0dccca93
+          - runner: macos-13
+            platform: darwin/amd64
+            triple: x86_64-apple-darwin
+            python_sha256: ab7a99c78c8afaf74e4ee2d2c696bb47b08ac76836608279729665a9162feb46
+    steps:
+      - name: Check out source without credentials
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Check out the pinned OKLab engine
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: openkubes/ok-lab
+          ref: ${{ env.OKLAB_COMMIT }}
+          path: oklab
+          persist-credentials: false
+
+      - name: Set up Go from go.mod
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Unit tests
+        run: go test -mod=readonly -count=1 ./internal/installerrelease/ && go test -mod=readonly -count=1 -run 'Installer' ./cmd/ok/
+
+      - name: Build the development CLI and packer
+        run: |
+          CGO_ENABLED=0 go build -mod=readonly -trimpath -tags okinstallerdev -o "$RUNNER_TEMP/poc/ok" ./cmd/ok
+          go build -mod=readonly -o "$RUNNER_TEMP/pack" ./scripts/installer-poc/pack
+          "$RUNNER_TEMP/poc/ok" installer --help >/dev/null
+
+      - name: Fetch and check runtime inputs (pinned SHA-256)
+        env:
+          TRIPLE: ${{ matrix.triple }}
+          PYTHON_SHA256: ${{ matrix.python_sha256 }}
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o python.tar.gz "https://github.com/astral-sh/python-build-standalone/releases/download/${PBS_RELEASE}/cpython-${PBS_PYTHON}%2B${PBS_RELEASE}-${TRIPLE}-install_only.tar.gz"
+          echo "${PYTHON_SHA256}  python.tar.gz" | shasum -a 256 -c -
+          curl -fsSL -o make.tar.gz "https://ftp.gnu.org/gnu/make/make-${MAKE_VERSION}.tar.gz"
+          echo "${MAKE_SHA256}  make.tar.gz" | shasum -a 256 -c -
+          tar -xzf make.tar.gz
+          cd "make-${MAKE_VERSION}" && ./configure --quiet --disable-nls --without-guile && sh build.sh >/dev/null && ./make --version | head -1
+
+      - name: Build the runtime tree and a signed development release
+        run: |
+          bash scripts/installer-poc/build-runtime.sh "$RUNNER_TEMP/runtime" "$RUNNER_TEMP/python.tar.gz" \
+            "$RUNNER_TEMP/make-${MAKE_VERSION}/make" "$GITHUB_WORKSPACE/oklab"
+          digest=$("$RUNNER_TEMP/pack" --out "$RUNNER_TEMP/poc/layout" --trust-root "$RUNNER_TEMP/poc/trust-root.json" \
+            --oklab-commit "$OKLAB_COMMIT" --tree "${{ matrix.platform }}=$RUNNER_TEMP/runtime")
+          cp scripts/installer-poc/smoke.sh "$RUNNER_TEMP/poc/smoke.sh"
+          echo "DIGEST=$digest" >> "$GITHUB_ENV"
+          du -sh "$RUNNER_TEMP/runtime" "$RUNNER_TEMP/poc/layout"
+
+      - name: Linux proof in a clean container without network
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm --network none -v "$RUNNER_TEMP/poc:/poc:ro" \
+            -e XDG_DATA_HOME=/tmp/okdata -e OK_INSTALLER_DEV_TRUST_ROOT=/poc/trust-root.json -e DIGEST \
+            debian:bookworm-slim sh -euc '
+              /poc/ok installer pull "oci-layout:/poc/layout@$DIGEST"
+              /poc/ok installer pull "oci-layout:/poc/layout@$DIGEST" | head -1
+              /poc/ok installer verify "$DIGEST" >/dev/null
+              sh /poc/smoke.sh "$(ls -d /tmp/okdata/ok/installer/releases/sha256-*/*-*)"'
+
+      - name: macOS proof with base-system tools only
+        if: runner.os == 'macOS'
+        run: |
+          base="$RUNNER_TEMP/basebin"; mkdir -p "$base"
+          for tool in head tail mktemp sed dirname readlink uname tr env grep sort printf; do ln -s "/usr/bin/$tool" "$base/$tool"; done
+          env -i HOME="$RUNNER_TEMP/home" XDG_DATA_HOME="$RUNNER_TEMP/okdata" TMPDIR="$RUNNER_TEMP" \
+            OK_INSTALLER_DEV_TRUST_ROOT="$RUNNER_TEMP/poc/trust-root.json" PATH="/bin:/usr/sbin:/sbin:$base" sh -euc '
+              "$0/ok" installer pull "oci-layout:$0/layout@'"$DIGEST"'"
+              "$0/ok" installer verify "'"$DIGEST"'" >/dev/null
+              sh "$0/smoke.sh" "$(ls -d "$XDG_DATA_HOME"/ok/installer/releases/sha256-*/*-*)"' "$RUNNER_TEMP/poc"
+
+      - name: Operator-machine tools on this runner image (report only)
+        run: |
+          for tool in bash ssh ssh-keygen scp openssl curl tar shasum sha256sum gpg docker kind kubectl kustomize; do
+            printf '%-11s %s\n' "$tool" "$(command -v "$tool" || echo missing)"
+          done
