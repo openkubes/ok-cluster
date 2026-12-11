@@ -15,7 +15,7 @@
 # See docs/byoh-runtime-packaging.md (dependency register D-6, D-7).
 
 variables:
-  OKLAB_COMMIT: ba0d4afab6ad9b5419798d3a603ec4a683f644d8
+  OKLAB_COMMIT: 8364b3948e5adb39d9bddfaec9a643c32d8238ef
   PBS_RELEASE: "20241219"
   PBS_PYTHON: 3.12.8
   MAKE_VERSION: 4.4.1
@@ -25,7 +25,7 @@ variables:
   OK_RELEASE_BUILDER_IMAGE: ""
   OK_RELEASE_VERIFY_IMAGE: ""
 
-stages: [runtime, release, verify, publish]
+stages: [producer, runtime, release, verify, publish]
 
 .pinned-image: &pinned-image
   - |
@@ -33,16 +33,44 @@ stages: [runtime, release, verify, publish]
       *) echo "STOP: job image must be pinned by digest (set OK_RELEASE_BUILDER_IMAGE / OK_RELEASE_VERIFY_IMAGE)"; exit 1 ;;
     esac
 
+# Producer input D-3: the frozen CAPI bundle, built with OKLab's own builder
+# (cosign signature policies of the lock) and verified offline before use.
+# Manual: it contacts the upstream registries. The builder image must provide
+# the cosign version named in the bundle provenance (OK_RELEASE_COSIGN_VERSION).
+bundles:capi:
+  stage: producer
+  image: $OK_RELEASE_BUILDER_IMAGE
+  when: manual
+  allow_failure: true
+  variables:
+    OK_RELEASE_COSIGN_VERSION: v3.1.4
+  script:
+    - *pinned-image
+    - cosign version 2>&1 | grep -q "GitVersion:.*${OK_RELEASE_COSIGN_VERSION#v}" || { echo "STOP: cosign $OK_RELEASE_COSIGN_VERSION required"; exit 1; }
+    - git init -q oklab && git -C oklab fetch -q --depth 1 https://github.com/openkubes/ok-lab "$OKLAB_COMMIT"
+    - git -C oklab -c advice.detachedHead=false checkout -q FETCH_HEAD
+    - lock=$(sed -n 's/^CAPI_LOCK=//p' oklab/scripts/mgmt/tools.env)
+    - mkdir -p bundles
+    - python3 -I -B oklab/lib/capi_bundle.py build "oklab/scripts/mgmt/$lock" "bundles/${lock%.lock}"
+    - python3 -I -B oklab/lib/capi_bundle.py verify "oklab/scripts/mgmt/$lock" "bundles/${lock%.lock}"
+  artifacts:
+    expire_in: 30 days
+    paths: [bundles/]
+
 .runtime:
   stage: runtime
   image: $OK_RELEASE_BUILDER_IMAGE
   timeout: 45m
+  needs:
+    - job: bundles:capi
+      optional: true
+      artifacts: true
   script:
     - *pinned-image
     - git init -q oklab
     - git -C oklab fetch -q --depth 1 https://github.com/openkubes/ok-lab "$OKLAB_COMMIT"
     - git -C oklab -c advice.detachedHead=false checkout -q FETCH_HEAD
-    - bash scripts/installer-poc/build-platform.sh "runtime-$PLATFORM_DIR" "$PWD/oklab"
+    - bash scripts/installer-poc/build-platform.sh "runtime-$PLATFORM_DIR" "$PWD/oklab" $( [ -d bundles ] && echo "$PWD/bundles" )
     - cat "runtime-$PLATFORM_DIR/ok-runtime.json"
   artifacts:
     expire_in: 7 days
@@ -95,6 +123,8 @@ verify:linux-amd64:
     - dev/ok installer pull "oci-layout:$PWD/dev/layout@$(cat dev/digest)"
     - dev/ok installer verify "$(cat dev/digest)"
     - sh dev/smoke.sh "$(ls -d okdata/ok/installer/releases/sha256-*/linux-amd64)"
+    - dev/ok installer run "$(cat dev/digest)" python3 -I -B -c 'import os; print(os.environ["OK_INSTALLER_HANDOFF"], os.environ["OK_INSTALLER_OKLAB_COMMIT"])'
+    - if dev/ok installer run "$(cat dev/digest)" /bin/sh -c true; then echo "STOP: command outside the release started"; exit 1; fi
 
 release:sign:
   stage: publish

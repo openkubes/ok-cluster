@@ -2,6 +2,7 @@
 # One-command macOS proof for the Universal Installer PoC (darwin/arm64 or darwin/amd64).
 #
 #   scripts/installer-poc/macos-proof.sh
+#   OK_RUNTIME_BUNDLES=/abs/dir scripts/installer-poc/macos-proof.sh   # with frozen BYOH bundles
 #
 # Phase 1 (build, uses developer tools: Go, git, curl, shasum, Xcode command line
 # tools for cc): builds a development OK CLI (-tags okinstallerdev), a runtime tree
@@ -17,7 +18,7 @@
 # except the pinned downloads, and the production trust root is not touched.
 set -euo pipefail
 
-OKLAB_COMMIT=ba0d4afab6ad9b5419798d3a603ec4a683f644d8
+OKLAB_COMMIT=8364b3948e5adb39d9bddfaec9a643c32d8238ef
 PBS_RELEASE=20241219
 PBS_PYTHON=3.12.8
 MAKE_VERSION=4.4.1
@@ -58,7 +59,7 @@ tar -xzf make.tar.gz
 git init -q oklab && git -C oklab fetch -q --depth 1 https://github.com/openkubes/ok-lab "$OKLAB_COMMIT" \
   && git -C oklab -c advice.detachedHead=false checkout -q FETCH_HEAD
 bash "$repo/scripts/installer-poc/build-runtime.sh" "$work/runtime" "$work/src/python.tar.gz" \
-  "$work/src/make-${MAKE_VERSION}/make" "$work/src/oklab" >/dev/null
+  "$work/src/make-${MAKE_VERSION}/make" "$work/src/oklab" ${OK_RUNTIME_BUNDLES:+"$OK_RUNTIME_BUNDLES"} >/dev/null
 digest=$("$work/pack" --out "$work/poc/layout" --trust-root "$work/poc/trust-root.json" \
   --oklab-commit "$OKLAB_COMMIT" --tree "$platform=$work/runtime")
 cp "$repo/scripts/installer-poc/smoke.sh" "$work/poc/smoke.sh"
@@ -73,6 +74,15 @@ clean "$work/poc/ok" installer pull "oci-layout:$work/poc/layout@$digest"
 clean "$work/poc/ok" installer verify "$digest" >/dev/null
 release=$(ls -d "$work/data/ok/installer/releases/sha256-"*/darwin-*)
 clean sh "$work/poc/smoke.sh" "$release"
+echo "== Phase 2: verified runtime start (ok installer run)"
+handoff=$(clean "$work/poc/ok" installer run "$digest" python3 -I -B -c \
+  'import os; print(os.environ["OK_INSTALLER_HANDOFF"], os.environ["OK_INSTALLER_OKLAB_COMMIT"], os.environ["OK_INSTALLER_TREE_DIGEST"])')
+echo "   $handoff"
+case "$handoff" in "ok-installer-handoff/v1 $OKLAB_COMMIT sha256:"*) ;; *) echo "FAIL: unexpected handoff" >&2; exit 1 ;; esac
+if clean "$work/poc/ok" installer run "$digest" /bin/sh -c true >/dev/null 2>&1; then
+  echo "FAIL: a command outside the release was started" >&2; exit 1
+fi
+echo "   command outside the release: refused"
 
 echo "== Phase 2: negative checks"
 revoked_trust="$work/poc/trust-root-revoked.json"
@@ -88,6 +98,10 @@ if clean "$work/poc/ok" installer verify "$digest" >/dev/null 2>&1; then
   echo "FAIL: tampered release verified" >&2; exit 1
 fi
 echo "   tampered runtime: refused"
+if clean "$work/poc/ok" installer run "$digest" python3 -c 'print(1)' >/dev/null 2>&1; then
+  echo "FAIL: tampered release started" >&2; exit 1
+fi
+echo "   tampered runtime start: refused"
 chmod -R u+w "$work/data"   # leave the evidence directory removable
 
 echo "MACOS PROOF PASS ($platform) - log: $log"

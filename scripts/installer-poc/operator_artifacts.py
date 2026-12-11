@@ -38,12 +38,12 @@ BUNDLES = (("CAPI_LOCK", "capi_bundle"), ("BYOH_LOCK", "byoh_bundle"), ("BYOH_AG
 # Upstream work that has to land before the runtime can be complete. Kept in step with
 # docs/byoh-runtime-packaging.md (dependency register).
 DEPENDENCIES = {
-    "CAPI_LOCK": "D-3: frozen CAPI bundle from the release producer (OKLab capi_bundle build)",
+    "CAPI_LOCK": "D-3: frozen CAPI bundle as producer input (BUNDLES_DIR, accepted by OKLab capi_bundle verify)",
     "BYOH_LOCK": "D-1: signed BYOH controller release (ok-baremetal-byoh PR #48) or frozen byoh_bundle",
     "BYOH_AGENT_LOCK": "D-1: signed BYOH host agent release (ok-baremetal-byoh PR #48) or frozen byoh_agent",
-    "INPLACE": "D-4: in-place guard/extension bundles are rendered per lab (OKLab inplace_bundle build LAB REGISTRY)",
-    "MAKE_INIT_TOOLS": "D-2: OKLab make init reads tool archives from the release instead of downloading them",
-    "DAY0_RELEASE": "D-5: OKLab artifacts.release mode and git-free retirement pin check (lib/day0.py)",
+    "INPLACE": "D-4: lab-independent in-place guard/extension bundles (OKLab; awaiting the published commit)",
+    "MAKE_INIT_TOOLS": "D-2: OKLab make init reads tool archives from the release (OKLab; awaiting the published commit)",
+    "DAY0_RELEASE": "D-5: OKLab consumes the ok-installer-handoff/v1 instead of Git source checks (OKLab side)",
 }
 
 

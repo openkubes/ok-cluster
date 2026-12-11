@@ -39,11 +39,52 @@ network or development tools:
 3. Every packaged bundle is checked with its offline `verify`.
 4. Missing upstream components are listed. With `--require-complete`, the check stops while any are missing.
 
+Frozen bundles are a producer input: `build-runtime.sh OUT PYTHON MAKE OKLAB BUNDLES_DIR`, where `BUNDLES_DIR/<lock stem>/` is checked by OKLab's offline `verify` before and after it is copied into the release. `OK_RUNTIME_BUNDLES=/abs/dir scripts/installer-poc/macos-proof.sh` passes such a directory to the macOS proof.
+
 The Linux CI proof (`.github/workflows/installer-poc.yaml`) and the macOS proof (`scripts/installer-poc/macos-proof.sh`)
 run this check inside the clean, network-less installation step through `smoke.sh`. A modified tool archive is refused by
 OKLab's own digest check.
 
-## Operator tool inventory (OKLab `ba0d4af`)
+## Verified runtime start and OKLab handoff (D-5, OK CLI side)
+
+`ok installer run sha256:<release digest> <command> [args...]` is the only supported way to start release content:
+
+1. `Verify` runs first: the stored signature is checked against the current trust root (a revoked or expired key fails), the
+   tree must match the signed tree digest, and the install record must equal the signed statement.
+2. Provenance binding: `oklab/.oklab-commit` and `ok-runtime.json` (`oklabCommit`, `platform`) must equal the signed
+   statement. A release whose producer signed a different OKLab commit than it packaged is refused.
+3. `<command>` must be a bare name in the release's `bin/` (for example `make`, `python3`). It must resolve inside the
+   release to an executable file. Paths, `..`, commands outside the release, release paths instead of installed digests, and
+   directories placed into the cache by hand are refused.
+4. The command starts with `PATH=<release>/bin:$PATH` and the handoff `ok-installer-handoff/v1`. Every inherited
+   `OK_INSTALLER_*` value is removed first.
+
+| Variable | Value (from the verified release) |
+|---|---|
+| `OK_INSTALLER_HANDOFF` | `ok-installer-handoff/v1` |
+| `OK_INSTALLER_RELEASE_DIR` | Verified, read-only release directory in the cache |
+| `OK_INSTALLER_RELEASE_DIGEST` | Signed OCI index digest |
+| `OK_INSTALLER_PLATFORM` | `os/arch` |
+| `OK_INSTALLER_MANIFEST_DIGEST` | Signed platform manifest digest |
+| `OK_INSTALLER_TREE_DIGEST` | Signed runtime tree digest (`sha256:…`) |
+| `OK_INSTALLER_OKLAB_COMMIT` | Signed OKLab commit |
+| `OK_INSTALLER_VERSION` | Signed release version |
+
+The handoff proposed to Codex for OKLab release mode (the OKLab side of D-5) is to replace the Git source checks with
+these steps:
+
+1. Require all handoff variables with format `ok-installer-handoff/v1`.
+2. Require OKLab's own root to resolve to `$OK_INSTALLER_RELEASE_DIR/oklab`.
+3. Require `oklab/.oklab-commit` to equal `$OK_INSTALLER_OKLAB_COMMIT`.
+4. Require the release directory and its ancestors to pass OKLab's existing trust checks (`trusted_ancestors`, no write
+   access for others).
+5. Otherwise stop.
+
+OKLab keeps its own pins and verifiers. The signature check stays in the CLI, and OKLab does not need the trust root.
+The handoff carries no secret. If OKLab wants an independent re-check, it can run `ok installer verify
+$OK_INSTALLER_RELEASE_DIGEST`.
+
+## Operator tool inventory (OKLab `8364b39`)
 
 | Tool | Used on the operator machine by | Disposition |
 |---|---|---|
@@ -73,10 +114,10 @@ runtime manifest, and the owner closes it upstream. Security checks are not rela
 | ID | Owner | Missing upstream artifact or change | Effect until closed |
 |---|---|---|---|
 | D-1 | ok-baremetal-byoh (Codex) | Signed BYOH release of controller, host agent and guard/extension images (PR #48, `docs/release.md`; open, unmerged, no signatures yet). Alternative: frozen `byoh_bundle` / `byoh_agent` from the release producer | `BYOH_LOCK` and `BYOH_AGENT_LOCK` bundles are absent; Day-0 builds them with Docker and the BYOH source |
-| D-2 | OKLab (Codex) | `make init` takes the tool archives from the installer release (`stage_tool` with a release fetch; same pins, same checks) | `make init` downloads kubectl/kustomize from dl.k8s.io / GitHub |
-| D-3 | Release producer | Frozen CAPI bundle (`capi_bundle build`: network, cosign) produced in the release pipeline | `CAPI_LOCK` bundle absent |
-| D-4 | OKLab (Codex) | In-place guard/extension bundles are built per lab (`inplace_bundle build GUARD EXT LAB REGISTRY OUT`); they need a lab-independent release form, or must be built from signed images without Docker | In-place components need Docker and the BYOH source |
-| D-5 | OKLab (Codex) | Artifact Release Mode: `artifacts.release` in `day0.yaml` (currently stops and points to D-1), bundle staging into `mgmt/artifacts/<lock stem>` from the release, and source integrity without Git (`remote.sh` lines 191 and 255–272, Day-0 retirement pin check `git show HEAD:`). The signed release tree digest replaces the Git checks. | OKLab requires a Git checkout of itself |
+| D-2 | OKLab (Codex) | Implemented locally by Codex; integrated after the commit is published. `make init` takes the tool archives from the installer release (`stage_tool` with a release fetch; same pins, same checks) | `make init` downloads kubectl/kustomize from dl.k8s.io / GitHub |
+| D-3 | Release producer | Frozen CAPI bundle. **Integrated** as producer input (Codex handoff `capi-v1.14.4`, accepted by OKLab `capi_bundle verify`). The GitLab job `bundles:capi` produces it with OKLab's builder. | Absent only where no producer input is supplied (GitHub CI) |
+| D-4 | OKLab (Codex) | Implemented locally by Codex; integrated after the commit is published. In-place guard/extension bundles are built per lab (`inplace_bundle build GUARD EXT LAB REGISTRY OUT`); they need a lab-independent release form, or must be built from signed images without Docker | In-place components need Docker and the BYOH source |
+| D-5 | ok-cluster + OKLab (Codex) | **CLI side done** (`ok installer run`, handoff above). OKLab side open: Artifact Release Mode: `artifacts.release` in `day0.yaml` (currently stops and points to D-1), bundle staging into `mgmt/artifacts/<lock stem>` from the release, and source integrity without Git (at `8364b39`: `remote.sh` lines 206 and 270–287, `lib/day0.py` line 1085 retirement pin check `git show HEAD:`, line 603 `artifacts.release` stop). The signed release tree digest replaces the Git checks. | OKLab requires a Git checkout of itself |
 | D-6 | ok-cluster / owner | Production trust root and production signing in the release pipeline (KMS or HSM key, rotation procedure) | Releases can only be development-signed |
 | D-7 | Owner | Approval of the release registry and publication | No push |
 | D-8 | Infrastructure | Native macOS runners for darwin/arm64 (and darwin/amd64) trees in the pipeline | macOS trees are built and qualified locally with `macos-proof.sh`; macOS Intel is not qualified |
@@ -85,9 +126,9 @@ runtime manifest, and the owner closes it upstream. Security checks are not rela
 
 ## Coordination with Codex (OKLab Artifact Release Mode, IG-13, IG-14)
 
-- This branch changes no OKLab file. The runtime pins OKLab `main` @ `ba0d4af`. IG-13 (`make hosts-plan` /
-  `make hosts-prepare`, ok-lab PR #17) and IG-14 (management teardown) are picked up by moving `OKLAB_COMMIT` once they
-  are merged. They do not change the packaging interface.
+- This branch changes no OKLab file. The runtime pins the qualified OKLab baseline `main` @ `8364b39` (ok-lab PR #17
+  merged, IG-13). Later OKLab changes (D-2, D-4, D-5, IG-14) are picked up by moving `OKLAB_COMMIT` once they are
+  published. Unpublished changes are not used.
 - The interface that OKLab release mode can rely on:
   - Release directory `$OK_INSTALLER_RELEASE` (the verified, read-only cache directory).
   - Tool archives at `artifacts/tools/<archive file name of the tools.env URL>`.
@@ -102,11 +143,12 @@ runtime manifest, and the owner closes it upstream. Security checks are not rela
 
 `ci/gitlab/installer-release.gitlab-ci.yml` is prepared and not activated. A project's `.gitlab-ci.yml` includes it.
 
-1. `runtime:linux-*`: native runners build each tree with `build-platform.sh`.
-2. `release:development`: builds a development release signed with an ephemeral key.
-3. `verify:linux-amd64`: installs and re-verifies it with the development CLI and runs `smoke.sh`, which includes the
-   offline re-check.
-4. `release:sign` and `release:publish`: manual jobs for protected `v*` tags only. They stop while the production trust
+1. `bundles:capi` (manual): produces the frozen CAPI bundle with OKLab's builder and checks it with OKLab's verifier.
+2. `runtime:linux-*`: native runners build each tree with `build-platform.sh`, including the bundles when present.
+3. `release:development`: builds a development release signed with an ephemeral key.
+4. `verify:linux-amd64`: installs and re-verifies the release with the development CLI, runs `smoke.sh` (including the
+   offline re-check) and checks the verified start and handoff (`ok installer run`).
+5. `release:sign` and `release:publish`: manual jobs for protected `v*` tags only. They stop while the production trust
    root is empty (D-6) and publication is not authorized (D-7).
 
 Builder and verification images must be pinned by digest; the jobs refuse anything else.

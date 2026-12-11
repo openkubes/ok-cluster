@@ -23,7 +23,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  OKLAB_COMMIT: ba0d4afab6ad9b5419798d3a603ec4a683f644d8
+  OKLAB_COMMIT: 8364b3948e5adb39d9bddfaec9a643c32d8238ef
   PBS_RELEASE: "20241219"
   PBS_PYTHON: 3.12.8
   MAKE_VERSION: 4.4.1
@@ -110,7 +110,9 @@ jobs:
               /poc/ok installer pull "oci-layout:/poc/layout@$DIGEST"
               /poc/ok installer pull "oci-layout:/poc/layout@$DIGEST" | head -1
               /poc/ok installer verify "$DIGEST" >/dev/null
-              sh /poc/smoke.sh "$(ls -d /tmp/okdata/ok/installer/releases/sha256-*/*-*)"'
+              sh /poc/smoke.sh "$(ls -d /tmp/okdata/ok/installer/releases/sha256-*/*-*)"
+              /poc/ok installer run "$DIGEST" python3 -I -B -c "import os; print(os.environ[\"OK_INSTALLER_HANDOFF\"], os.environ[\"OK_INSTALLER_OKLAB_COMMIT\"])"
+              if /poc/ok installer run "$DIGEST" /bin/sh -c true 2>/dev/null; then echo "FAIL: command outside the release started"; exit 1; fi'
 
       - name: Operator-machine tools on this runner image (report only)
         run: |
