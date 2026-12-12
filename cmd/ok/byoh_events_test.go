@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -245,7 +246,7 @@ func TestV1DownResolvesTheWorkspaceRendersThePlanAndRelaysTheOperatorInput(t *te
 		"[INFO] Operator authorized the bound plan.",
 		"[WAIT] Waiting for verified host cleanup. · a",
 		"[WARN] Host cleanup is slower than usual. · a",
-		"[OK] make destroy: Engine finished: success. · 1s",
+		"[OK] Workload teardown: Engine finished: success. · 1s",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("missing %q in\n%s", want, got)
@@ -290,7 +291,7 @@ func TestV1DeclinedOrMissingTerminalStops(t *testing.T) {
 		err := runByohSingleWith("down", []string{"--workspace", ws, "--debug"}, nil, &out, &out, start)
 		got := out.String()
 		var reported reportedError
-		if !errors.As(err, &reported) || !strings.Contains(got, "[STOP] make destroy stopped") || strings.Contains(got, "[OK] make destroy") ||
+		if !errors.As(err, &reported) || !strings.Contains(got, "[STOP] Workload teardown stopped") || strings.Contains(got, "[OK] Workload teardown") ||
 			!strings.Contains(got, "run: ") || !strings.Contains(got, "evidence: ") || !strings.Contains(got, "technical log: ") ||
 			!strings.Contains(got, "technical log excerpt:") {
 			t.Fatalf("%s: %v\n%s", name, err, got)
@@ -380,7 +381,7 @@ func TestV1InconsistentOrMissingResultIsNeverSuccess(t *testing.T) {
 		var out bytes.Buffer
 		start := fakeEngine(t, workspaceInfo(digest, "workload"), &launches, &relays, map[string]engineScript{"network-check": script})
 		err := runByohSingleWith("verify", []string{"--workspace", ws}, nil, &out, &out, start)
-		if err == nil || !strings.Contains(out.String(), "[FAIL] make network-check failed") || strings.Contains(out.String(), "[OK] make network-check") {
+		if err == nil || !strings.Contains(out.String(), "[FAIL] Network verification failed") || strings.Contains(out.String(), "[OK] Network verification") {
 			t.Errorf("%s: %v\n%s", name, err, out.String())
 		}
 	}
@@ -496,7 +497,7 @@ func TestInitWizardEndsInTheNonInteractivePath(t *testing.T) {
 		args = l.Args
 		return engine(installerrelease.Launch{Path: l.Path, Args: append([]string{"-C", "init"}, l.Args...), Env: l.Env, Dir: l.Dir}, dir, stdin, stdout, stderr)
 	}
-	if err := runByohWizard(strings.NewReader(answers), &out, &out, start); err != nil {
+	if err := runByohWizard(context.Background(), strings.NewReader(answers), &out, &out, start); err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
 	if len(launches) != 1 || !strings.Contains(strings.Join(args, " "), "init WORKSPACE="+target+" MANAGEMENT="+mgmt) {
@@ -509,7 +510,7 @@ func TestInitWizardEndsInTheNonInteractivePath(t *testing.T) {
 	os.MkdirAll(filepath.Join(target, "x"), 0o700)
 	for _, a := range []string{"management\n" + filepath.Join(t.TempDir(), "m") + "\n\nno\n", "management\n" + target + "\n" + target + "\n" + target + "\n"} {
 		launches = nil
-		if err := runByohWizard(strings.NewReader(a), &out, &out, start); err == nil || len(launches) != 0 {
+		if err := runByohWizard(context.Background(), strings.NewReader(a), &out, &out, start); err == nil || len(launches) != 0 {
 			t.Fatalf("wizard %q: %v %d", a, err, len(launches))
 		}
 	}
@@ -530,5 +531,89 @@ func TestVersionReportsArtifactAndTrustExpiry(t *testing.T) {
 	printVersion(&out, time.Now().Add(48*time.Hour))
 	if !strings.Contains(out.String(), "[STOP] installer trust expired") {
 		t.Fatalf("expired:\n%s", out.String())
+	}
+}
+
+// W-1: an interrupt that ends the engine while its question is open is reported
+// at once, without waiting for the operator, and relays nothing.
+func TestV1EngineEndingDuringTheQuestionIsReportedAtOnce(t *testing.T) {
+	digest, ws := v1Release(t, "workload")
+	blocked, unblock := io.Pipe() // the operator never answers
+	defer unblock.Close()
+	previous := openTerminal
+	openTerminal = func() (io.ReadWriteCloser, error) {
+		return struct {
+			io.Reader
+			io.Writer
+			io.Closer
+		}{blocked, io.Discard, io.NopCloser(nil)}, nil
+	}
+	t.Cleanup(func() { openTerminal = previous })
+	for name, c := range map[string]struct {
+		outcome string
+		exit    int
+		want    string
+	}{
+		"interrupted":        {"interrupted", 130, "[STOP] Workload teardown was interrupted"},
+		"success unanswered": {"success", 0, "[FAIL] Workload teardown failed: the engine ended while its authorization question was open"},
+	} {
+		var launches, relays []string
+		var out bytes.Buffer
+		start := fakeEngine(t, workspaceInfo(digest, "workload"), &launches, &relays, map[string]engineScript{"destroy": func(e *engineRun) error {
+			e.emit("INFO", lifecycle.CodeAuthRequired, "Operator authorization is required.", "authorization", map[string]any{"text": "step"})
+			time.Sleep(200 * time.Millisecond) // Ctrl-C reaches the engine, not the CLI
+			return e.finish(c.outcome, c.exit, nil)
+		}})
+		done := make(chan error, 1)
+		go func() { done <- runByohSingleWith("down", []string{"--workspace", ws}, nil, &out, &out, start) }()
+		select {
+		case err := <-done:
+			if err == nil || !strings.Contains(out.String(), c.want) || strings.Contains(out.String(), "[OK] Workload teardown") {
+				t.Fatalf("%s: %v\n%s", name, err, out.String())
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: the CLI still waits for the abandoned question", name)
+		}
+	}
+}
+
+// W-1: Ctrl-C (a cancelled context) ends the wizard at once; nothing is created.
+func TestInitWizardHonoursInterrupt(t *testing.T) {
+	installByohRelease(t, true)
+	ctx, cancel := context.WithCancel(context.Background())
+	never, closeNever := io.Pipe()
+	defer closeNever.Close()
+	var launches []recordedLaunch
+	var out bytes.Buffer
+	done := make(chan error, 1)
+	go func() { done <- runByohWizard(ctx, never, &out, &out, recorder(&launches, "")) }()
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, errWizardInterrupted) || len(launches) != 0 {
+			t.Fatalf("wizard: %v, %d launches", err, len(launches))
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("wizard ignored the interrupt")
+	}
+}
+
+// The live-qualified idempotence (Run 5, R4/L3b): a repeated ok up whose steps are
+// verified no-ops opens no question, relays nothing and succeeds with one run per step.
+func TestV1RepeatedUpIsAVerifiedNoop(t *testing.T) {
+	digest, ws := v1Release(t, "management")
+	term := &fakeTerminal{} // any question would fail: no terminal answers
+	term.install(t)
+	var launches, relays []string
+	var out bytes.Buffer
+	start := fakeEngine(t, workspaceInfo(digest, "management"), &launches, &relays, nil) // start + success only
+	if err := runByohUpWith([]string{"--workspace", ws}, nil, &out, &out, start); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	if len(term.prompts) != 0 || len(relays) != 0 || strings.Contains(out.String(), "Type ok") ||
+		strings.Join(launches, ",") != "workspace-info,bootstrap" ||
+		!strings.Contains(out.String(), "[OK] Management cluster installation: Engine finished: success.") {
+		t.Fatalf("not a verified no-op: prompts=%q relays=%q launches=%v\n%s", term.prompts, relays, launches, out.String())
 	}
 }

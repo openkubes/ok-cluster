@@ -265,7 +265,7 @@ func TestByohStatusRecoverAndDownUseOKLabTargetsPerWorkspaceKind(t *testing.T) {
 			if len(launches) != 1 || launches[0].dir != ws || launches[0].args[len(launches[0].args)-1] != want[i] {
 				t.Fatalf("%s %s: %d launches", kind, command, len(launches))
 			}
-			if !strings.Contains(out.String(), "[OK] make "+want[i]+" completed") || strings.Contains(out.String(), "\x1b[") {
+			if !strings.Contains(out.String(), "[OK] "+describe(kind, want[i])+" completed") || strings.Contains(out.String(), "\x1b[") {
 				t.Fatalf("%s %s output: %q", kind, command, out.String())
 			}
 		}
@@ -286,7 +286,7 @@ func TestByohOutputModesAndGates(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := out.String()
-	for _, want := range []string{"[OK] Release verified", "[WAIT] make protect", "OKLab plan for protect", "[OK] make protect completed", "[OK] workload Day-0 sequence completed"} {
+	for _, want := range []string{"[OK] Release verified", "[WAIT] Workload protection", "OKLab plan for protect", "[OK] Workload protection completed", "[OK] workload Day-0 sequence completed"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("missing %q in %q", want, got)
 		}
@@ -329,8 +329,8 @@ func TestByohOutputModesAndGates(t *testing.T) {
 	}
 	err := runByohUpWith([]string{"--topology", "byoh", "--release", digest, "--workspace", ws, "--from", "provision"}, nil, &out, &out, gate)
 	var reported reportedError
-	if !errors.As(err, &reported) || !strings.Contains(out.String(), "[STOP] make provision stopped: the workload is not authorized") ||
-		!strings.Contains(out.String(), "technical log: ") || strings.Contains(out.String(), "[OK] make provision") {
+	if !errors.As(err, &reported) || !strings.Contains(out.String(), "[STOP] Kubernetes provisioning stopped: the workload is not authorized") ||
+		!strings.Contains(out.String(), "technical log: ") || strings.Contains(out.String(), "[OK] Kubernetes provisioning") {
 		t.Fatalf("gate: %v %q", err, out.String())
 	}
 	if !strings.Contains(out.String(), "--from provision") {
@@ -352,7 +352,7 @@ func TestByohOutputModesAndGates(t *testing.T) {
 		return errors.New("exit status 2")
 	}
 	if err := runByohSingleWith("status", []string{"--topology", "byoh", "--release", digest, "--workspace", ws}, nil, &out, &out, fail); err == nil ||
-		!strings.Contains(out.String(), "[FAIL] make lifecycle-status failed") {
+		!strings.Contains(out.String(), "[FAIL] Status check failed") {
 		t.Fatalf("fail: %v %q", err, out.String())
 	}
 }
@@ -370,8 +370,8 @@ func TestByohInterruptedStepIsStoppedNotSucceeded(t *testing.T) {
 		return exec.Command("/bin/sh", "-c", "kill -INT $$").Run()
 	}
 	err := runByohUpWith([]string{"--topology", "byoh", "--release", digest, "--workspace", ws, "--from", "enroll"}, nil, &out, &out, interrupted)
-	if err == nil || len(launches) != 1 || !strings.Contains(out.String(), "[STOP] make enroll was interrupted") ||
-		strings.Contains(out.String(), "[OK] make enroll") || strings.Contains(out.String(), "Day-0 sequence completed") {
+	if err == nil || len(launches) != 1 || !strings.Contains(out.String(), "[STOP] Host enrollment was interrupted") ||
+		strings.Contains(out.String(), "[OK] Host enrollment") || strings.Contains(out.String(), "Day-0 sequence completed") {
 		t.Fatalf("interrupt: %v %d %q", err, len(launches), out.String())
 	}
 }

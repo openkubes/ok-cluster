@@ -228,6 +228,11 @@ func (r *Run) ResultPath() string { return filepath.Join(r.Dir, "result.json") }
 // Stream reads and validates events.ndjson incrementally. Not safe for
 // concurrent use: one goroutine polls, then Finish runs after it stopped.
 type Stream struct {
+	// ViaMake marks a stream whose engine runs under GNU make. make ends with
+	// its own status 2 when a recipe fails, whatever the engine's non-zero
+	// status was (L-1). Only that exact case is mapped; see Finish.
+	ViaMake bool
+
 	run      *Run
 	offset   int64
 	partial  []byte
@@ -432,7 +437,7 @@ func (s *Stream) Finish(procErr error, handle func(Event)) Verdict {
 		}
 		return inconsistent("the engine was ended by a signal")
 	}
-	if res.ExitStatus != exit {
+	if res.ExitStatus != exit && !s.makeFailure(exit, res) {
 		return inconsistent(fmt.Sprintf("exit status %d differs from the recorded %d", exit, res.ExitStatus))
 	}
 	if res.Outcome == OutcomeSuccess {
@@ -447,6 +452,15 @@ func (s *Stream) Finish(procErr error, handle func(Event)) Verdict {
 	}
 	v.Reason = s.terminal.Message
 	return v
+}
+
+// makeFailure is the one accepted difference between the process status and
+// the recorded one: GNU make's own status 2 around an engine that recorded a
+// non-zero status with a non-success outcome. Everything else Finish requires
+// (valid gapless stream, terminal result, identical result.json) has already
+// been checked; success always needs recorded 0 and process 0.
+func (s *Stream) makeFailure(exit int, res *Result) bool {
+	return s.ViaMake && exit == 2 && res.ExitStatus != 0 && res.Outcome != OutcomeSuccess
 }
 
 // sameResult requires result.json to be a private regular file equal to

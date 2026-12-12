@@ -52,6 +52,18 @@ observed only through its event stream (`internal/lifecycle`):
   inconsistency is `[FAIL]`. `stopped` and `interrupted` are `[STOP]`. Every failure shows the run directory and the
   evidence path.
 
+- The engine runs under GNU make, which ends with its own status 2 when the engine fails. That one difference is
+  accepted only when the stream is valid and gapless, the terminal result records a non-success outcome with a non-zero
+  status, and `result.json` is identical. Then the operator sees the engine's real reason instead of a status
+  mismatch. Every other difference, and any missing or invalid evidence, stays `[FAIL]`. Success always needs recorded
+  0 and process 0.
+- Ctrl-C reaches the engine directly. If the engine ends while its authorization question is open, the CLI reports
+  that at once and relays nothing. In the `ok init` wizard, Ctrl-C ends the wizard and creates nothing.
+- The spinner and the milestones describe the operation (for example "Management cluster installation"). The Make target
+  is shown in the `--verbose` fields and in the technical log.
+- A repeated `ok up` over completed steps is a verified no-op: no question, no authorization, one run per step and
+  `[OK]` (live-qualified in Run 5, R4/L3b).
+
 Older verified releases keep their legacy behavior: OKLab writes plans and confirmations to the terminal, and the CLI
 reports milestones around them. In JSON mode that output goes to stderr.
 

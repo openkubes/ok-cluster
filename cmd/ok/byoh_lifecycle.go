@@ -271,8 +271,10 @@ var openTerminal = func() (io.ReadWriteCloser, error) { return os.OpenFile("/dev
 // readTerminal shows prompt on the controlling terminal and returns the
 // operator's line exactly as typed, including its newline. It reads byte by
 // byte so that nothing beyond this answer is consumed.
-func readTerminal(prompt string) (string, error) {
-	tty, err := openTerminal()
+func readTerminal(prompt string) (string, error) { return readTerminalWith(openTerminal, prompt) }
+
+func readTerminalWith(open func() (io.ReadWriteCloser, error), prompt string) (string, error) {
+	tty, err := open()
 	if err != nil {
 		return "", err
 	}
@@ -330,6 +332,7 @@ func (r *byohRun) engine(launch installerrelease.Launch, dir, name, label string
 		r.ui.Spin(name, label)
 	}
 	stream := lifecycle.NewStream(run)
+	stream.ViaMake = filepath.Base(launch.Path) == "make"
 	done, polled := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(polled)
@@ -349,6 +352,14 @@ func (r *byohRun) engine(launch installerrelease.Launch, dir, name, label string
 	<-polled
 	v := stream.Finish(procErr, h.handle)
 	h.closeStdin()
+	if h.abandonPrompt() {
+		if !r.ui.JSON() {
+			r.ui.Text("") // the engine ended while its question was open: end the prompt line (W-1)
+		}
+		if v.Success { // an unanswered question cannot belong to a successful operation
+			v = lifecycle.Verdict{Outcome: lifecycle.OutcomeFailed, Reason: "the engine ended while its authorization question was open", Result: v.Result}
+		}
+	}
 	r.log.Note("%s run %s: success=%t outcome=%s reason=%q process=%v", name, run.ID, v.Success, v.Outcome, v.Reason, procErr)
 	elapsed := time.Since(h.started)
 	if v.Elapsed > 0 {
@@ -361,7 +372,7 @@ func (r *byohRun) engine(launch installerrelease.Launch, dir, name, label string
 				msg = label + ": " + v.Message
 			}
 			r.ui.Emit(cliux.Event{Status: cliux.OK, Step: name, Message: msg + suffix("", elapsed),
-				Fields: map[string]string{"run": run.ID, "evidence": run.ResultPath()}})
+				Fields: map[string]string{"run": run.ID, "evidence": run.ResultPath(), "target": "make " + name}})
 		}
 		return v.Result, nil
 	}
@@ -400,24 +411,21 @@ type eventView struct {
 	quiet   bool
 	started time.Time
 
-	mu    sync.Mutex
-	stdin *os.File
+	mu        sync.Mutex
+	stdin     *os.File
+	prompting bool
 }
 
 func (h *eventView) closeStdin() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.closeStdinLocked()
+}
+
+func (h *eventView) closeStdinLocked() {
 	if h.stdin != nil {
 		h.stdin.Close()
 		h.stdin = nil
-	}
-}
-
-func (h *eventView) relay(line string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.stdin != nil {
-		h.stdin.WriteString(line)
 	}
 }
 
@@ -480,19 +488,71 @@ func (h *eventView) authorize(e lifecycle.Event) {
 	if text := lifecycle.StepText(e); text != "" && !r.ui.JSON() {
 		r.ui.Text(strings.Split(strings.TrimRight(text, "\n"), "\n")...)
 	}
-	line, err := readTerminal("Type ok to authorize (anything else declines): ")
-	if err != nil {
-		r.log.Note("no controlling terminal for authorization: %v", err)
-		r.ui.Emit(cliux.Event{Status: cliux.Stop, Step: "authorization",
-			Message: "Authorization needs the operator at a terminal; none is available, so the engine declines"})
-		h.closeStdin()
-		return
+	// The question runs beside the event loop, so the CLI notices at once
+	// when the engine ends while the question is open (Ctrl-C reaches the
+	// engine directly). An abandoned question relays nothing (W-1).
+	h.mu.Lock()
+	h.prompting = true
+	h.mu.Unlock()
+	open := openTerminal
+	go func() {
+		line, err := readTerminalWith(open, "Type ok to authorize (anything else declines): ")
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if !h.prompting { // abandoned: the engine has ended
+			return
+		}
+		h.prompting = false
+		if err != nil {
+			r.log.Note("no controlling terminal for authorization: %v", err)
+			r.ui.Emit(cliux.Event{Status: cliux.Stop, Step: "authorization",
+				Message: "Authorization needs the operator at a terminal; none is available, so the engine declines"})
+			h.closeStdinLocked()
+			return
+		}
+		r.log.Note("operator input relayed to the engine (%d bytes)", len(line))
+		if h.stdin != nil {
+			h.stdin.WriteString(line)
+		}
+		if !strings.HasSuffix(line, "\n") {
+			h.closeStdinLocked()
+		}
+	}()
+}
+
+// abandonPrompt marks an open question as abandoned; true if one was open.
+func (h *eventView) abandonPrompt() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	open := h.prompting
+	h.prompting = false
+	return open
+}
+
+// describe names an OKLab target for the operator; the Make target itself
+// stays in --verbose fields and in the technical log.
+func describe(kind, target string) string {
+	switch target {
+	case "bootstrap":
+		if kind == "management" {
+			return "Management cluster installation"
+		}
+		return "Workload cluster bootstrap"
+	case "destroy":
+		if kind == "management" {
+			return "Management teardown"
+		}
+		return "Workload teardown"
 	}
-	r.log.Note("operator input relayed to the engine (%d bytes)", len(line))
-	h.relay(line)
-	if !strings.HasSuffix(line, "\n") {
-		h.closeStdin()
+	if d, ok := map[string]string{"reserve": "Host reservation", "enroll": "Host enrollment",
+		"provision": "Kubernetes provisioning", "register-guard": "Guard registration", "protect": "Workload protection",
+		"status": "Status check", "lifecycle-status": "Status check", "recover": "Recovery of the interrupted step",
+		"hosts-plan": "Host verification", "hosts-prepare": "Host preparation", "commission": "Commissioning",
+		"authorize": "Administrator binding", "kubeconfig": "Kubeconfig export", "network-check": "Network verification",
+		"scale-out": "Scale-out", "reset": "Workload reset", "upgrade": "Upgrade"}[target]; ok {
+		return d
 	}
+	return "make " + target
 }
 
 // suffix is " · target <t> · <elapsed>" for milestones.
@@ -752,7 +812,7 @@ func runByohUpWith(args []string, stdin io.Reader, stdout, stderr io.Writer, sta
 		if err := outsideRelease(f.workspace, launch.Dir); err != nil {
 			return run.stop(err)
 		}
-		if _, err := run.step(launch, f.workspace, step, "make "+step); err != nil {
+		if _, err := run.step(launch, f.workspace, step, describe(kind, step)); err != nil {
 			run.ui.Info("Continue with: ok up --workspace "+f.workspace+" --from "+step, nil)
 			return err
 		}
@@ -806,7 +866,7 @@ func runByohSingleWith(command string, args []string, stdin io.Reader, stdout, s
 			}
 		}
 	}
-	res, err := run.step(launch, f.workspace, target, "make "+target)
+	res, err := run.step(launch, f.workspace, target, describe(kind, target))
 	if err != nil {
 		return err
 	}

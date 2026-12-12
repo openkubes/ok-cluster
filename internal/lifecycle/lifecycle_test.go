@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -191,5 +192,50 @@ func TestImplementsV1(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, EngineMarkerFile), []byte("#"), 0o644)
 	if !ImplementsV1(dir) {
 		t.Fatal("v1 release not detected")
+	}
+}
+
+// L-1: GNU make's status 2 around a recorded non-zero engine status is the only
+// accepted difference; it never yields success, and only for streams under make.
+func TestMakeExitMappingIsStrict(t *testing.T) {
+	events := fixture(t, "events.ndjson")
+	exitOf := func(code int) error {
+		if code == 0 {
+			return nil
+		}
+		return exec.Command("/bin/sh", "-c", "exit "+strconv.Itoa(code)).Run()
+	}
+	failed := bytes.Replace(events, []byte(`"level":"OK","code":"LIFECYCLE_RESULT"`), []byte(`"level":"FAIL","code":"LIFECYCLE_RESULT"`), 1)
+	failed = bytes.Replace(failed, []byte(`"outcome":"success","exit_status":0`), []byte(`"outcome":"failed","exit_status":1`), 1)
+	failedResult := []byte(`{"schema_version":"1","run_id":"run-example","plan_id":"sha256:0b481c9c3ce304627e0833184b7f564f2278c32a649134b0a816f9af0f025c47","outcome":"failed","exit_status":1,"evidence_ref":"example-run/result.json"}`)
+	cases := []struct {
+		name           string
+		events, result []byte
+		viaMake        bool
+		process        int
+		outcome        string
+		reasonHas      string
+	}{
+		{"make 2 around recorded 1", failed, failedResult, true, 2, OutcomeFailed, "Workload teardown verified."},
+		{"same without make", failed, failedResult, false, 2, OutcomeFailed, "differs from the recorded 1"},
+		{"make 3 around recorded 1", failed, failedResult, true, 3, OutcomeFailed, "differs from the recorded 1"},
+		{"make 2 around recorded success", events, fixture(t, "result.json"), true, 2, OutcomeFailed, "differs from the recorded 0"},
+		{"make 0 around recorded 1", failed, failedResult, true, 0, OutcomeFailed, "differs from the recorded 1"},
+		{"make 2 without result.json", failed, nil, true, 2, OutcomeFailed, "result.json is missing"},
+		{"make 2 with gap", []byte(strings.Join(strings.SplitAfter(string(failed), "\n")[1:], "")), failedResult, true, 2, OutcomeFailed, "sequence gap"},
+	}
+	for _, c := range cases {
+		s := NewStream(fixtureRun(t, c.events, c.result))
+		s.ViaMake = c.viaMake
+		v := s.Finish(exitOf(c.process), func(Event) {})
+		if v.Success || v.Outcome != c.outcome || !strings.Contains(v.Reason, c.reasonHas) {
+			t.Errorf("%s: %+v", c.name, v)
+		}
+	}
+	// Success remains exact: recorded 0 and process 0.
+	s := NewStream(fixtureRun(t, events, fixture(t, "result.json")))
+	s.ViaMake = true
+	if v := s.Finish(nil, func(Event) {}); !v.Success {
+		t.Fatalf("success under make: %+v", v)
 	}
 }

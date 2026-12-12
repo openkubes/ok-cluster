@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -65,8 +66,48 @@ func cleanPath(p string) error {
 	return nil
 }
 
-func runByohWizard(stdin io.Reader, stdout, stderr io.Writer, start byohStarter) error {
-	in := bufio.NewReader(stdin)
+// lineReader delivers input lines while the caller can still be interrupted
+// (Ctrl-C reaches the CLI as a cancelled context, W-1).
+type lineReader struct {
+	lines chan lineResult
+}
+
+type lineResult struct {
+	line string
+	err  error
+}
+
+func newLineReader(r io.Reader) *lineReader {
+	in, lr := bufio.NewReader(r), &lineReader{lines: make(chan lineResult)}
+	go func() {
+		for {
+			line, err := in.ReadString('\n')
+			lr.lines <- lineResult{line, err}
+			if err != nil {
+				close(lr.lines)
+				return
+			}
+		}
+	}()
+	return lr
+}
+
+var errWizardInterrupted = errors.New("ok init: interrupted; nothing was created")
+
+func (lr *lineReader) read(ctx context.Context) (string, error) {
+	select {
+	case <-ctx.Done():
+		return "", errWizardInterrupted
+	case res, ok := <-lr.lines:
+		if !ok {
+			return "", io.EOF
+		}
+		return res.line, res.err
+	}
+}
+
+func runByohWizard(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, start byohStarter) error {
+	in := newLineReader(stdin)
 	ask := func(question, def string, check func(string) error) (string, error) {
 		for attempt := 0; attempt < 3; attempt++ {
 			if def != "" {
@@ -74,7 +115,11 @@ func runByohWizard(stdin io.Reader, stdout, stderr io.Writer, start byohStarter)
 			} else {
 				fmt.Fprintf(stdout, "%s: ", question)
 			}
-			line, err := in.ReadString('\n')
+			line, err := in.read(ctx)
+			if errors.Is(err, errWizardInterrupted) {
+				fmt.Fprintln(stdout)
+				return "", err
+			}
 			answer := strings.TrimSpace(line)
 			if answer == "" {
 				answer = def
@@ -180,7 +225,11 @@ func runByohWizard(stdin io.Reader, stdout, stderr io.Writer, start byohStarter)
 	}
 	fmt.Fprintln(stdout, "Release    "+release)
 	fmt.Fprint(stdout, "Create this workspace? Type ok to continue: ")
-	line, _ := in.ReadString('\n')
+	line, err := in.read(ctx)
+	if errors.Is(err, errWizardInterrupted) {
+		fmt.Fprintln(stdout)
+		return err
+	}
 	if strings.TrimRight(line, "\r\n") != "ok" {
 		return errors.New("ok init: not confirmed; nothing was created")
 	}
@@ -188,7 +237,9 @@ func runByohWizard(stdin io.Reader, stdout, stderr io.Writer, start byohStarter)
 	if management != "" {
 		args = append(args, "--management", management)
 	}
-	return runByohInitWith(args, stdin, stdout, stderr, start)
+	// The wizard's reader may still be waiting on the terminal: give make init no
+	// competing input. make init asks nothing; an unexpected question gets EOF.
+	return runByohInitWith(args, strings.NewReader(""), stdout, stderr, start)
 }
 
 func isTerminalReader(r io.Reader) bool {
