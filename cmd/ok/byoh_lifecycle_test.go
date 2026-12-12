@@ -4,15 +4,18 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/openkubes/ok-cluster/internal/cliux"
 	"github.com/openkubes/ok-cluster/internal/installerrelease"
 )
 
@@ -23,6 +26,8 @@ const byohTestCommit = "0123456789abcdef0123456789abcdef01234567"
 func installByohRelease(t *testing.T, complete bool) string {
 	t.Helper()
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("NO_COLOR", "")
 	platform := runtime.GOOS + "/" + runtime.GOARCH
 	tree := filepath.Join(t.TempDir(), "tree")
 	missing := `[{"component":"BYOH_LOCK","dependency":"D-1"}]`
@@ -132,7 +137,7 @@ func TestByohInitStartsOKLabMakeInitFromTheVerifiedRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(launches) != 1 {
-		t.Fatalf("launches %+v", launches)
+		t.Fatalf("launches: %d", len(launches))
 	}
 	l := launches[0]
 	got := strings.Join(l.args, " ")
@@ -140,7 +145,7 @@ func TestByohInitStartsOKLabMakeInitFromTheVerifiedRelease(t *testing.T) {
 		t.Fatalf("launch %s %s", l.path, got)
 	}
 	if !containsEnv(l.env, "OK_INSTALLER_RELEASE_DIGEST="+digest) || !containsEnv(l.env, "OK_INSTALLER_OKLAB_COMMIT="+byohTestCommit) {
-		t.Fatalf("handoff missing: %v", l.env)
+		t.Fatal("handoff missing")
 	}
 }
 
@@ -165,14 +170,14 @@ func TestByohUpRunsTheWorkloadDay0SequenceInTheWorkspace(t *testing.T) {
 
 	launches = nil
 	err := runByohUpWith([]string{"--topology", "byoh", "--release", digest, "--workspace", ws, "--from", "enroll"}, nil, &out, &out, recorder(&launches, "provision"))
-	if err == nil || !strings.Contains(err.Error(), "--from provision") || len(launches) != 2 {
-		t.Fatalf("stop and resume hint: %v %+v", err, launches)
+	if err == nil || !strings.Contains(out.String(), "--from provision") || len(launches) != 2 {
+		t.Fatalf("stop and resume hint: %v %d %q", err, len(launches), out.String())
 	}
 
 	mgmt := workspace(t, "management")
 	launches = nil
 	if err := runByohUpWith([]string{"--topology", "byoh", "--release", digest, "--workspace", mgmt}, nil, &out, &out, recorder(&launches, "")); err != nil || len(launches) != 1 || launches[0].args[len(launches[0].args)-1] != "bootstrap" {
-		t.Fatalf("management: %v %+v", err, launches)
+		t.Fatalf("management: %v %d", err, len(launches))
 	}
 }
 
@@ -194,7 +199,7 @@ func TestByohStartsNothingForAnIncompleteRuntime(t *testing.T) {
 		}
 	}
 	if len(launches) != 0 {
-		t.Fatalf("started %+v", launches)
+		t.Fatalf("started %d commands", len(launches))
 	}
 }
 
@@ -227,7 +232,7 @@ func TestByohRefusesUnsafeOrUnverifiedInputs(t *testing.T) {
 		t.Error("init into the release accepted")
 	}
 	if len(launches) != 0 {
-		t.Fatalf("started %+v", launches)
+		t.Fatalf("started %d commands", len(launches))
 	}
 }
 
@@ -238,4 +243,203 @@ func containsEnv(env []string, kv string) bool {
 		}
 	}
 	return false
+}
+
+func TestByohStatusRecoverAndDownUseOKLabTargetsPerWorkspaceKind(t *testing.T) {
+	digest := installByohRelease(t, true)
+	for kind, want := range map[string][]string{
+		"management": {"status", "recover", "destroy"},
+		"workload":   {"lifecycle-status", "recover", "destroy"},
+	} {
+		ws := workspace(t, kind)
+		for i, command := range []string{"status", "recover", "down"} {
+			var launches []recordedLaunch
+			var out bytes.Buffer
+			if err := runByohSingleWith(command, []string{"--topology", "byoh", "--release", digest, "--workspace", ws}, nil, &out, &out, recorder(&launches, "")); err != nil {
+				t.Fatalf("%s %s: %v", kind, command, err)
+			}
+			if len(launches) != 1 || launches[0].dir != ws || launches[0].args[len(launches[0].args)-1] != want[i] {
+				t.Fatalf("%s %s: %d launches", kind, command, len(launches))
+			}
+			if !strings.Contains(out.String(), "[OK] make "+want[i]+" completed") || strings.Contains(out.String(), "\x1b[") {
+				t.Fatalf("%s %s output: %q", kind, command, out.String())
+			}
+		}
+	}
+}
+
+func TestByohOutputModesAndGates(t *testing.T) {
+	digest := installByohRelease(t, true)
+	ws := workspace(t, "workload")
+
+	// Default (non-terminal): milestones only, no ANSI; the engine's own output passes through.
+	var out bytes.Buffer
+	engine := func(l installerrelease.Launch, dir string, _ io.Reader, stdout, _ io.Writer) error {
+		io.WriteString(stdout, "OKLab plan for "+l.Args[len(l.Args)-1]+"\n")
+		return nil
+	}
+	if err := runByohUpWith([]string{"--topology", "byoh", "--release", digest, "--workspace", ws, "--from", "protect"}, nil, &out, &out, engine); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	for _, want := range []string{"[OK] Release verified", "[WAIT] make protect", "OKLab plan for protect", "[OK] make protect completed", "[OK] workload Day-0 sequence completed"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q in %q", want, got)
+		}
+	}
+	if strings.Contains(got, "tree: sha256:") || strings.Contains(got, "\x1b[") {
+		t.Fatalf("default output shows technical details or ANSI: %q", got)
+	}
+
+	// Verbose adds the technical details.
+	out.Reset()
+	if err := runByohUpWith([]string{"--topology", "byoh", "--release", digest, "--workspace", ws, "--from", "protect", "--verbose"}, nil, &out, &out, engine); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "tree: sha256:") || !strings.Contains(out.String(), "oklab: "+byohTestCommit) {
+		t.Fatalf("verbose: %q", out.String())
+	}
+
+	// JSON: stdout carries only ok-cli-event/v1 objects; the engine output goes to stderr.
+	var stdout, stderr bytes.Buffer
+	if err := runByohUpWith([]string{"--topology", "byoh", "--release", digest, "--workspace", ws, "--from", "protect", "--json"}, nil, &stdout, &stderr, engine); err != nil {
+		t.Fatal(err)
+	}
+	statuses := []string{}
+	for _, line := range strings.Split(strings.TrimSpace(stdout.String()), "\n") {
+		var e cliux.Event
+		if err := json.Unmarshal([]byte(line), &e); err != nil || e.Format != cliux.EventFormat || e.Command != "ok up" {
+			t.Fatalf("not an event: %q (%v)", line, err)
+		}
+		statuses = append(statuses, string(e.Status))
+	}
+	if strings.Join(statuses, ",") != "WAIT,OK,WAIT,OK,OK" || !strings.Contains(stderr.String(), "OKLab plan for protect") {
+		t.Fatalf("json events %v stderr %q", statuses, stderr.String())
+	}
+
+	// An OKLab gate (STOP:) is reported as [STOP] with the log location, never as success.
+	out.Reset()
+	gate := func(_ installerrelease.Launch, _ string, _ io.Reader, stdout, _ io.Writer) error {
+		io.WriteString(stdout, "STOP: the workload is not authorized by the management administrator\n")
+		return errors.New("exit status 1")
+	}
+	err := runByohUpWith([]string{"--topology", "byoh", "--release", digest, "--workspace", ws, "--from", "provision"}, nil, &out, &out, gate)
+	var reported reportedError
+	if !errors.As(err, &reported) || !strings.Contains(out.String(), "[STOP] make provision stopped: the workload is not authorized") ||
+		!strings.Contains(out.String(), "technical log: ") || strings.Contains(out.String(), "[OK] make provision") {
+		t.Fatalf("gate: %v %q", err, out.String())
+	}
+	if !strings.Contains(out.String(), "--from provision") {
+		t.Fatalf("no continuation hint: %q", out.String())
+	}
+	logPath := out.String()[strings.Index(out.String(), "technical log: ")+len("technical log: "):]
+	logPath = strings.TrimSpace(strings.SplitN(logPath, "\n", 2)[0])
+	logData, err := os.ReadFile(logPath)
+	if err != nil || !strings.Contains(string(logData), "STOP: the workload is not authorized") {
+		t.Fatalf("technical log %s: %v %q", logPath, err, logData)
+	}
+	if info, _ := os.Stat(logPath); info.Mode().Perm() != 0o600 {
+		t.Fatalf("log mode %o", info.Mode().Perm())
+	}
+
+	// A plain failure is [FAIL].
+	out.Reset()
+	fail := func(installerrelease.Launch, string, io.Reader, io.Writer, io.Writer) error {
+		return errors.New("exit status 2")
+	}
+	if err := runByohSingleWith("status", []string{"--topology", "byoh", "--release", digest, "--workspace", ws}, nil, &out, &out, fail); err == nil ||
+		!strings.Contains(out.String(), "[FAIL] make lifecycle-status failed") {
+		t.Fatalf("fail: %v %q", err, out.String())
+	}
+}
+
+func TestByohInterruptedStepIsStoppedNotSucceeded(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("signals")
+	}
+	digest := installByohRelease(t, true)
+	ws := workspace(t, "workload")
+	var out bytes.Buffer
+	var launches []recordedLaunch
+	interrupted := func(l installerrelease.Launch, dir string, _ io.Reader, _, _ io.Writer) error {
+		launches = append(launches, recordedLaunch{args: l.Args})
+		return exec.Command("/bin/sh", "-c", "kill -INT $$").Run()
+	}
+	err := runByohUpWith([]string{"--topology", "byoh", "--release", digest, "--workspace", ws, "--from", "enroll"}, nil, &out, &out, interrupted)
+	if err == nil || len(launches) != 1 || !strings.Contains(out.String(), "[STOP] make enroll was interrupted") ||
+		strings.Contains(out.String(), "[OK] make enroll") || strings.Contains(out.String(), "Day-0 sequence completed") {
+		t.Fatalf("interrupt: %v %d %q", err, len(launches), out.String())
+	}
+}
+
+// Multi-cluster lifecycle parity: every documented OKLab operator target is
+// reachable through the CLI in its own workspace kind, and only there.
+func TestByohLifecycleParityWithOKLabOperatorTargets(t *testing.T) {
+	digest := installByohRelease(t, true)
+	mgmt, wl := workspace(t, "management"), workspace(t, "workload")
+	cases := []struct {
+		args   []string
+		ws     string
+		target string
+		extra  string
+	}{
+		{[]string{"hosts", "plan"}, mgmt, "hosts-plan", ""},
+		{[]string{"hosts", "prepare"}, mgmt, "hosts-prepare", ""},
+		{[]string{"commission"}, mgmt, "commission", ""},
+		{[]string{"authorize", "--workload", wl}, mgmt, "authorize", "WORKLOAD=" + wl},
+		{[]string{"status"}, mgmt, "status", ""},
+		{[]string{"recover"}, mgmt, "recover", ""},
+		{[]string{"down"}, mgmt, "destroy", ""},
+		{[]string{"status"}, wl, "lifecycle-status", ""},
+		{[]string{"kubeconfig"}, wl, "kubeconfig", ""},
+		{[]string{"network-check"}, wl, "network-check", ""},
+		{[]string{"verify"}, wl, "network-check", ""},
+		{[]string{"scale-out"}, wl, "scale-out", ""},
+		{[]string{"reset"}, wl, "reset", ""},
+		{[]string{"upgrade"}, wl, "upgrade", ""},
+		{[]string{"recover"}, wl, "recover", ""},
+		{[]string{"down"}, wl, "destroy", ""},
+	}
+	for _, c := range cases {
+		action, rest, ok := byohCommand(append(c.args, "--topology", "byoh", "--release", digest, "--workspace", c.ws))
+		if !ok || !isByohTopology(rest) {
+			t.Fatalf("%v not routed", c.args)
+		}
+		var launches []recordedLaunch
+		var out bytes.Buffer
+		if err := runByohSingleWith(action, rest, nil, &out, &out, recorder(&launches, "")); err != nil {
+			t.Fatalf("%v: %v %q", c.args, err, out.String())
+		}
+		got := launches[0].args
+		if len(launches) != 1 || launches[0].dir != c.ws || got[1] != c.target || (c.extra != "" && got[len(got)-1] != c.extra) || (c.extra == "" && len(got) != 2) {
+			t.Fatalf("%v: args %v", c.args, got)
+		}
+	}
+	// Commands of the other workspace kind stop before anything starts.
+	for _, c := range []struct {
+		args []string
+		ws   string
+	}{{[]string{"commission"}, wl}, {[]string{"hosts", "plan"}, wl}, {[]string{"kubeconfig"}, mgmt}, {[]string{"reset"}, mgmt}, {[]string{"network-check"}, mgmt}, {[]string{"verify"}, mgmt}} {
+		action, rest, _ := byohCommand(append(c.args, "--topology", "byoh", "--release", digest, "--workspace", c.ws))
+		var launches []recordedLaunch
+		var out bytes.Buffer
+		if err := runByohSingleWith(action, rest, nil, &out, &out, recorder(&launches, "")); err == nil || len(launches) != 0 || !strings.Contains(out.String(), "[STOP]") {
+			t.Fatalf("%v in the wrong workspace kind: %v %q", c.args, err, out.String())
+		}
+	}
+	// authorize needs an explicit, clean workload path.
+	var launches []recordedLaunch
+	var out bytes.Buffer
+	for _, extra := range [][]string{nil, {"--workload", "relative"}, {"--workload", wl + "/../x"}} {
+		args := append([]string{"--topology", "byoh", "--release", digest, "--workspace", mgmt}, extra...)
+		if err := runByohSingleWith("authorize", args, nil, &out, &out, recorder(&launches, "")); err == nil {
+			t.Fatalf("authorize %v accepted", extra)
+		}
+	}
+	if len(launches) != 0 {
+		t.Fatal("authorize started without a valid workload")
+	}
+	if _, _, ok := byohCommand([]string{"hosts", "delete"}); ok {
+		t.Fatal("unknown hosts subcommand routed")
+	}
 }

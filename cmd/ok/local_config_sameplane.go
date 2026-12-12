@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/openkubes/ok-cluster/internal/cliux"
 	"io"
 	"os"
 	"path/filepath"
@@ -115,7 +116,7 @@ func initSamePlaneConfig(ctx context.Context, resolved, lifecycleRoot, okLinux, 
 		if err != nil {
 			return err
 		}
-		if strings.TrimSpace(line) != "ok" {
+		if !cliux.Confirm(line, "ok") {
 			return errors.New("configuration not saved (default is no)")
 		}
 	}

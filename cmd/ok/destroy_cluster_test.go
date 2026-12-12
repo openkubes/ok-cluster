@@ -85,7 +85,7 @@ func TestDestroyCancelAndInvalidAnswersNeverInvoke(t *testing.T) {
 	for _, test := range []struct {
 		answer  string
 		wantErr bool
-	}{{"no\n", false}, {"\n", false}, {"   \n", false}, {"yes\n", true}, {"OK\n", true},
+	}{{"no\n", false}, {"\n", false}, {"   \n", false}, {"yes\n", true}, {"okay\n", true}, {"ok!\n", true},
 		{"ok", true}, {"", true}, {strings.Repeat("x", 1025) + "\n", true}} {
 		t.Run(fmt.Sprintf("%q", test.answer[:min(len(test.answer), 12)]), func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
@@ -231,5 +231,22 @@ func TestDestroySamePlaneRequiresExplicitSelection(t *testing.T) {
 	args = append(args, "--topology", "same-plane")
 	if err := runDestroyClusterWithRuntime(context.Background(), args, io.Discard, io.Discard, runtime); err != nil || calls != 1 {
 		t.Fatalf("explicit same-plane: %v, calls %d", err, calls)
+	}
+}
+
+// The generic confirmation token ok is case-insensitive (OpenKubes CLI
+// Experience); it still has to be the complete token.
+func TestDestroyAcceptsTheCompleteOKTokenInAnyCase(t *testing.T) {
+	for _, answer := range []string{"OK\n", "Ok\n", " ok \n"} {
+		_, args := destroyFixture(t)
+		var stdout, stderr bytes.Buffer
+		calls := 0
+		err := runDestroyClusterWithRuntime(context.Background(), args, &stdout, &stderr, destroyClusterRuntime{
+			input: strings.NewReader(answer), interactive: true,
+			execute: func(context.Context, string, []string, io.Writer, io.Writer) error { calls++; return nil },
+		})
+		if err != nil || calls != 1 {
+			t.Fatalf("%q: err=%v calls=%d", answer, err, calls)
+		}
 	}
 }
