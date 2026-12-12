@@ -15,8 +15,8 @@
 # See docs/byoh-runtime-packaging.md (dependency register D-6, D-7).
 
 variables:
-  OKLAB_COMMIT: ae34ada17af73bbc64f9765c883117beb2b1b57b
-  OKLAB_TREE: f1665419c89ccebeeb172b2afc2ec8b709462b4d
+  OKLAB_COMMIT: dc54842f0cceb0418a187d5608521107e76ad640
+  OKLAB_TREE: acc4fc902456a63f237d26c13c1b7e18bc29ee38
   PBS_RELEASE: "20241219"
   PBS_PYTHON: 3.12.8
   MAKE_VERSION: 4.4.1
