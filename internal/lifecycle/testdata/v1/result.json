@@ -1,0 +1,8 @@
+{
+  "schema_version": "1",
+  "run_id": "run-example",
+  "plan_id": "sha256:0b481c9c3ce304627e0833184b7f564f2278c32a649134b0a816f9af0f025c47",
+  "outcome": "success",
+  "exit_status": 0,
+  "evidence_ref": "example-run/result.json"
+}

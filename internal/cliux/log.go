@@ -126,3 +126,18 @@ func Outputs(r *Renderer, log *Log, gate *Gate, stdout, stderr io.Writer) (io.Wr
 	}
 	return io.MultiWriter(terminalOut, log, gate), io.MultiWriter(stderr, log, gate)
 }
+
+// Tail returns up to n last lines of the technical log (for --debug excerpts).
+func (l *Log) Tail(n int) []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	data, err := os.ReadFile(l.Path)
+	if err != nil {
+		return nil
+	}
+	lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return lines
+}

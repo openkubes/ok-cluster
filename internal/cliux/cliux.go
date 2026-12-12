@@ -20,13 +20,18 @@ import (
 type Status string
 
 const (
-	OK   Status = "OK"   // verified successful completion
-	Info Status = "INFO" // essential information
-	Wait Status = "WAIT" // operation in progress
-	Warn Status = "WARN" // non-fatal condition requiring attention
-	Fail Status = "FAIL" // operation failed
-	Stop Status = "STOP" // a safety or authorization gate prevented continuation
+	Debug Status = "DEBUG" // diagnostics (--debug only)
+	OK    Status = "OK"    // verified successful completion
+	Info  Status = "INFO"  // essential information
+	Wait  Status = "WAIT"  // operation in progress
+	Warn  Status = "WARN"  // non-fatal condition requiring attention
+	Error Status = "ERROR" // an error the operation reports while it continues or ends
+	Fail  Status = "FAIL"  // operation failed
+	Stop  Status = "STOP"  // a safety or authorization gate prevented continuation
 )
+
+// Levels are the eight levels of the CLI and of ok-lifecycle/v1, in order.
+var Levels = []Status{Debug, Info, Wait, OK, Warn, Error, Fail, Stop}
 
 // Event is one lifecycle event; it is also the JSON schema (ok-cli-event/v1).
 type Event struct {
@@ -82,6 +87,7 @@ func isTerminal(w io.Writer) bool {
 type Renderer struct {
 	mode    Mode
 	verbose bool
+	debug   bool
 	command string
 	out     io.Writer
 	now     func() time.Time
@@ -97,6 +103,17 @@ func New(command string, mode Mode, verbose bool, out io.Writer) *Renderer {
 	return &Renderer{mode: mode, verbose: verbose, command: command, out: out, now: time.Now, tick: 120 * time.Millisecond}
 }
 
+// SetDebug adds DEBUG events (and implies verbose output).
+func (r *Renderer) SetDebug(on bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.debug = on
+	if on {
+		r.verbose = true
+	}
+}
+
+func (r *Renderer) Debug() bool     { return r.debug }
 func (r *Renderer) Mode() Mode      { return r.mode }
 func (r *Renderer) Verbose() bool   { return r.verbose }
 func (r *Renderer) JSON() bool      { return r.mode == JSON }
@@ -107,15 +124,46 @@ const (
 	ansiClear = "\r\x1b[2K"
 )
 
-var colors = map[Status]string{OK: "\x1b[32m", Info: "\x1b[34m", Wait: "", Warn: "\x1b[33m", Fail: "\x1b[31m", Stop: "\x1b[31m"}
+var colors = map[Status]string{Debug: "\x1b[2m", OK: "\x1b[32m", Info: "\x1b[34m", Wait: "", Warn: "\x1b[33m",
+	Error: "\x1b[31m", Fail: "\x1b[31m", Stop: "\x1b[31m"}
 
 // Emit writes one event. Detail events (verbose only) use Detail instead.
 func (r *Renderer) Emit(e Event) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if e.Status == Debug && !r.debug {
+		return
+	}
 	r.stopSpinnerLocked()
 	r.writeLocked(e)
 }
+
+// Raw writes one already-encoded JSON line unchanged (JSON mode passthrough of
+// ok-lifecycle/v1 engine events).
+func (r *Renderer) Raw(line []byte) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.stopSpinnerLocked()
+	r.out.Write(append(append([]byte(nil), line...), '\n'))
+}
+
+// Text writes plain lines (a plan, a summary) without a status prefix; never
+// in JSON mode.
+func (r *Renderer) Text(lines ...string) {
+	if r.mode == JSON {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.stopSpinnerLocked()
+	for _, l := range lines {
+		fmt.Fprintln(r.out, l)
+	}
+}
+
+// Spin shows msg as the running operation: the animated spinner in a
+// terminal, a [WAIT] line otherwise. The next event replaces it.
+func (r *Renderer) Spin(step, msg string) { r.Start(step, msg, false) }
 
 func (r *Renderer) writeLocked(e Event) {
 	e.Format, e.Command = EventFormat, r.command

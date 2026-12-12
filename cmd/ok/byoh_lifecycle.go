@@ -12,10 +12,12 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/openkubes/ok-cluster/internal/cliux"
 	"github.com/openkubes/ok-cluster/internal/installerrelease"
+	"github.com/openkubes/ok-cluster/internal/lifecycle"
 )
 
 // BYOH lifecycle through the Universal Installer (docs/byoh-runtime-packaging.md).
@@ -24,8 +26,10 @@ import (
 // OKLab only through installerrelease.PrepareLaunch. Output follows the
 // OpenKubes CLI Experience (internal/cliux).
 
-const byohUsage = `usage (all with --topology byoh --release sha256:<digest> --workspace /abs/<workspace> [--verbose] [--json]):
-  ok init      [--management /abs/mgmt]     prepare a workspace from the verified release (make init)
+const byohUsage = `usage: ok <command> [--workspace /abs/<workspace>] [--release sha256:<digest>] [--topology byoh] [--verbose|--debug] [--json]
+  ok init                                    interactive workspace wizard (terminal)
+  ok init      --release sha256:<digest> --workspace /abs/ws [--management /abs/mgmt]
+                                             non-interactive: prepare a workspace (make init)
   ok up        [--from <step>]               Day-0 sequence of the workspace
   ok status                                  read-only status (make status / make lifecycle-status)
   ok recover                                 continue the recorded interrupted step (make recover)
@@ -39,12 +43,15 @@ const byohUsage = `usage (all with --topology byoh --release sha256:<digest> --w
   ok verify (alias ok network-check)         confirm temporary fixtures, verify workload networking
   ok scale-out | ok reset | ok upgrade       OKLab scale-out, native reset with hard clean, upgrade
 
-Day-0 sequence: management: bootstrap; workload: bootstrap, reserve, enroll,
-provision, register-guard, protect. Every command runs OKLab's own target in the
-workspace; OKLab shows each plan and asks for its confirmation. The workload
-destroy retires its enrollments and releases its reservations; management and
-infrastructure stay. The complete technical log is kept under
-$XDG_STATE_HOME/ok/logs.`
+The workspace defaults to the current directory. Release, topology and
+workspace kind are taken from the initialized workspace and confirmed by the
+engine (make workspace-info); an explicit --release or --topology that differs
+stops before anything runs. Day-0 sequence: management: bootstrap; workload:
+bootstrap, reserve, enroll, provision, register-guard, protect. The engine shows
+every plan; only the operator's own input at the terminal can authorize it.
+Output: milestones by default, --verbose adds INFO, --debug adds DEBUG and log
+excerpts, --json writes NDJSON events only. Run evidence is kept under
+$XDG_STATE_HOME/ok/runs, the complete technical log under $XDG_STATE_HOME/ok/logs.`
 
 var byohDay0 = map[string][]string{
 	"management": {"bootstrap"},
@@ -113,7 +120,7 @@ func startByohLaunch(launch installerrelease.Launch, dir string, stdin io.Reader
 
 type byohFlags struct {
 	topology, release, workspace, management, from, workload string
-	verbose, json                                            bool
+	verbose, debug, json                                     bool
 }
 
 func parseByohFlags(name string, args []string, stderr io.Writer, withManagement, withFrom bool, withWorkload ...bool) (byohFlags, error) {
@@ -123,8 +130,9 @@ func parseByohFlags(name string, args []string, stderr io.Writer, withManagement
 	flags.StringVar(&f.topology, "topology", "", "byoh")
 	flags.StringVar(&f.release, "release", "", "installed release digest sha256:<64 hex>")
 	flags.StringVar(&f.workspace, "workspace", "", "absolute workspace directory")
-	flags.BoolVar(&f.verbose, "verbose", false, "complete technical output and diagnostics")
-	flags.BoolVar(&f.json, "json", false, "machine-readable lifecycle events (ok-cli-event/v1)")
+	flags.BoolVar(&f.verbose, "verbose", false, "add INFO events and technical details")
+	flags.BoolVar(&f.debug, "debug", false, "add DEBUG events and technical log excerpts")
+	flags.BoolVar(&f.json, "json", false, "NDJSON events only on stdout (ok-lifecycle/v1 and ok-cli-event/v1)")
 	if withManagement {
 		flags.StringVar(&f.management, "management", "", "absolute management workspace (workload init)")
 	}
@@ -137,8 +145,18 @@ func parseByohFlags(name string, args []string, stderr io.Writer, withManagement
 	if err := flags.Parse(args); err != nil {
 		return f, err
 	}
-	if flags.NArg() != 0 || f.topology != "byoh" || f.release == "" || f.workspace == "" {
+	if flags.NArg() != 0 || (f.topology != "" && f.topology != "byoh") {
 		return f, errors.New(byohUsage)
+	}
+	if f.release != "" && !releaseDigest.MatchString(f.release) {
+		return f, fmt.Errorf("--release must be sha256:<64 hex>")
+	}
+	if f.workspace == "" {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return f, err
+		}
+		f.workspace = cwd
 	}
 	for _, p := range []string{f.workspace, f.management, f.workload} {
 		if p != "" && (!byohPath.MatchString(p) || filepath.Clean(p) != p) {
@@ -148,8 +166,9 @@ func parseByohFlags(name string, args []string, stderr io.Writer, withManagement
 	return f, nil
 }
 
-// byohRun is one command run: its renderer and technical log.
+// byohRun is one command run: its renderer, technical log and lifecycle runs.
 type byohRun struct {
+	command string
 	ui      *cliux.Renderer
 	log     *cliux.Log
 	start   byohStarter
@@ -157,10 +176,11 @@ type byohRun struct {
 	stdout  io.Writer
 	stderr  io.Writer
 	release string
+	runs    []string // ok-lifecycle/v1 run IDs of this command, in order
 }
 
 func newByohRun(command string, f byohFlags, start byohStarter, stdin io.Reader, stdout, stderr io.Writer) (*byohRun, error) {
-	mode := cliux.DetectMode(cliux.Options{JSON: f.json, Verbose: f.verbose}, os.Getenv, stdout)
+	mode := cliux.DetectMode(cliux.Options{JSON: f.json, Verbose: f.verbose || f.debug}, os.Getenv, stdout)
 	dir, err := cliux.LogDir(os.Getenv)
 	if err != nil {
 		return nil, err
@@ -170,11 +190,19 @@ func newByohRun(command string, f byohFlags, start byohStarter, stdin io.Reader,
 		return nil, fmt.Errorf("cannot create the technical log in %s: %w", dir, err)
 	}
 	log.Note("%s release=%s workspace=%s", command, f.release, f.workspace)
-	return &byohRun{ui: cliux.New(command, mode, f.verbose, stdout), log: log, start: start,
+	ui := cliux.New(command, mode, f.verbose || f.debug, stdout)
+	ui.SetDebug(f.debug)
+	return &byohRun{command: command, ui: ui, log: log, start: start,
 		stdin: stdin, stdout: stdout, stderr: stderr, release: f.release}, nil
 }
 
-func (r *byohRun) close() { r.ui.Close(); r.log.Close() }
+func (r *byohRun) close() {
+	if len(r.runs) > 0 {
+		r.log.Note("lifecycle runs: %s", strings.Join(r.runs, " "))
+	}
+	r.ui.Close()
+	r.log.Close()
+}
 
 // stop reports a gate or input refusal before anything was started.
 func (r *byohRun) stop(err error) error {
@@ -200,10 +228,20 @@ func (r *byohRun) prepare(makeArgs []string) (installerrelease.Launch, error) {
 	return launch, nil
 }
 
-// step runs one OKLab target. OKLab writes its plan and typed confirmation to
-// the terminal; everything also goes to the technical log. Success is reported
-// only after the target exited successfully.
-func (r *byohRun) step(launch installerrelease.Launch, dir, name, label string) error {
+// step runs one OKLab target of a verified launch. A release that implements
+// ok-lifecycle/v1 is observed through its event stream; an older verified
+// release keeps its legacy terminal output. The result is nil for legacy.
+func (r *byohRun) step(launch installerrelease.Launch, dir, name, label string) (*lifecycle.Result, error) {
+	if lifecycle.ImplementsV1(launch.Dir) {
+		return r.engine(launch, dir, name, label, false)
+	}
+	return nil, r.legacyStep(launch, dir, name, label)
+}
+
+// legacyStep: OKLab writes its plan and typed confirmation to the terminal;
+// everything also goes to the technical log. Success is reported only after
+// the target exited successfully.
+func (r *byohRun) legacyStep(launch installerrelease.Launch, dir, name, label string) error {
 	r.log.Note("start %s: %s %s (dir %q)", name, launch.Path, strings.Join(launch.Args, " "), dir)
 	activity := r.ui.Start(name, label, true)
 	var gate cliux.Gate
@@ -224,6 +262,349 @@ func (r *byohRun) step(launch installerrelease.Launch, dir, name, label string) 
 		activity.Failed(fmt.Sprintf("%s failed (%v)", label, err), r.log.Path, nil)
 	}
 	return reportedError{fmt.Errorf("%s: %w", label, err)}
+}
+
+// openTerminal opens the controlling terminal for operator input. Tests
+// replace it.
+var openTerminal = func() (io.ReadWriteCloser, error) { return os.OpenFile("/dev/tty", os.O_RDWR, 0) }
+
+// readTerminal shows prompt on the controlling terminal and returns the
+// operator's line exactly as typed, including its newline. It reads byte by
+// byte so that nothing beyond this answer is consumed.
+func readTerminal(prompt string) (string, error) {
+	tty, err := openTerminal()
+	if err != nil {
+		return "", err
+	}
+	defer tty.Close()
+	if _, err := io.WriteString(tty, prompt); err != nil {
+		return "", err
+	}
+	var line []byte
+	b := make([]byte, 1)
+	for len(line) < 4096 {
+		n, err := tty.Read(b)
+		if n == 1 {
+			line = append(line, b[0])
+			if b[0] == '\n' {
+				return string(line), nil
+			}
+		}
+		if err != nil {
+			if len(line) == 0 {
+				return "", err
+			}
+			return string(line), nil
+		}
+	}
+	return string(line), nil
+}
+
+// engine runs one ok-lifecycle/v1 engine invocation in its own private run
+// directory. Engine stdout and stderr go to the technical log only; the
+// operator sees rendered events. The operator's own terminal input is relayed
+// to the engine at AUTHORIZATION_REQUIRED; the CLI never answers for them.
+// quiet runs (workspace-info) show nothing unless they fail.
+func (r *byohRun) engine(launch installerrelease.Launch, dir, name, label string, quiet bool) (*lifecycle.Result, error) {
+	run, err := lifecycle.CreateRun(os.Getenv, lifecycle.NewRunID(r.command+" "+name, time.Now()))
+	if err != nil {
+		return nil, r.stop(err)
+	}
+	r.runs = append(r.runs, run.ID)
+	env := launch.Env[:0:0]
+	for _, kv := range launch.Env {
+		if !strings.HasPrefix(kv, lifecycle.EnvRunID+"=") && !strings.HasPrefix(kv, lifecycle.EnvRunDir+"=") {
+			env = append(env, kv)
+		}
+	}
+	launch.Env = append(env, run.Env()...)
+	stdinR, stdinW, err := os.Pipe()
+	if err != nil {
+		return nil, r.stop(err)
+	}
+	defer stdinR.Close()
+	r.log.Note("start %s run %s: %s %s (dir %q)", name, run.ID, launch.Path, strings.Join(launch.Args, " "), dir)
+	h := &eventView{r: r, name: name, label: label, quiet: quiet, stdin: stdinW, started: time.Now()}
+	defer h.closeStdin()
+	if !quiet {
+		r.ui.Spin(name, label)
+	}
+	stream := lifecycle.NewStream(run)
+	done, polled := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(polled)
+		ticker := time.NewTicker(100 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			stream.Poll(h.handle)
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	procErr := r.start(launch, dir, stdinR, r.log, r.log)
+	close(done)
+	<-polled
+	v := stream.Finish(procErr, h.handle)
+	h.closeStdin()
+	r.log.Note("%s run %s: success=%t outcome=%s reason=%q process=%v", name, run.ID, v.Success, v.Outcome, v.Reason, procErr)
+	elapsed := time.Since(h.started)
+	if v.Elapsed > 0 {
+		elapsed = v.Elapsed
+	}
+	if v.Success {
+		if !quiet {
+			msg := label + " completed"
+			if v.Message != "" {
+				msg = label + ": " + v.Message
+			}
+			r.ui.Emit(cliux.Event{Status: cliux.OK, Step: name, Message: msg + suffix("", elapsed),
+				Fields: map[string]string{"run": run.ID, "evidence": run.ResultPath()}})
+		}
+		return v.Result, nil
+	}
+	status, what := cliux.Fail, "failed"
+	switch v.Outcome {
+	case lifecycle.OutcomeStopped:
+		status, what = cliux.Stop, "stopped"
+	case lifecycle.OutcomeInterrupt:
+		status, what = cliux.Stop, "was interrupted; nothing further was started"
+	}
+	msg := label + " " + what
+	if v.Reason != "" && v.Reason != "interrupted" {
+		msg += ": " + v.Reason
+	}
+	msg += "\n       run: " + run.Dir
+	if _, err := os.Lstat(run.ResultPath()); err == nil {
+		msg += "\n       evidence: " + run.ResultPath()
+	}
+	r.ui.Emit(cliux.Event{Status: status, Step: name, Message: msg, Log: r.log.Path})
+	if r.ui.Debug() && !r.ui.JSON() {
+		lines := []string{"       technical log excerpt:"}
+		for _, l := range r.log.Tail(20) {
+			lines = append(lines, "       | "+l)
+		}
+		r.ui.Text(lines...)
+	}
+	return v.Result, reportedError{fmt.Errorf("%s %s", label, what)}
+}
+
+// eventView renders the events of one engine invocation and relays the
+// operator's authorization input.
+type eventView struct {
+	r       *byohRun
+	name    string
+	label   string
+	quiet   bool
+	started time.Time
+
+	mu    sync.Mutex
+	stdin *os.File
+}
+
+func (h *eventView) closeStdin() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.stdin != nil {
+		h.stdin.Close()
+		h.stdin = nil
+	}
+}
+
+func (h *eventView) relay(line string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.stdin != nil {
+		h.stdin.WriteString(line)
+	}
+}
+
+func (h *eventView) handle(e lifecycle.Event) {
+	r := h.r
+	r.log.Note("event %s", e.Raw)
+	if r.ui.JSON() {
+		r.ui.Raw(e.Raw)
+	}
+	switch e.Code {
+	case lifecycle.CodePlan:
+		plan, err := lifecycle.PlanOf(e)
+		if err == nil && !r.ui.JSON() {
+			r.ui.Emit(cliux.Event{Status: cliux.Info, Step: e.Step, Message: e.Message})
+			r.ui.Text(lifecycle.PlanLines(plan)...)
+		}
+		return
+	case lifecycle.CodeAuthRequired:
+		h.authorize(e)
+		return
+	case lifecycle.CodeResult:
+		return // the verdict reports it
+	}
+	if r.ui.JSON() || h.quiet && e.Level != "WARN" && e.Level != "ERROR" {
+		return
+	}
+	status := cliux.Status(e.Level)
+	switch status {
+	case cliux.Debug:
+		if !r.ui.Debug() {
+			return
+		}
+	case cliux.Info:
+		if !r.ui.Verbose() && e.Code != lifecycle.CodeAuthorized {
+			return
+		}
+	}
+	var d time.Duration
+	if e.DurationMS != nil {
+		d = time.Duration(*e.DurationMS) * time.Millisecond
+	} else {
+		d = time.Since(h.started)
+	}
+	msg := e.Message + suffix(e.Target, d)
+	if status == cliux.Wait {
+		r.ui.Spin(e.Step, msg)
+		return
+	}
+	r.ui.Emit(cliux.Event{Status: status, Step: e.Step, Message: msg})
+	if r.ui.Mode() == cliux.TTY && !h.quiet && status != cliux.Fail && status != cliux.Stop {
+		r.ui.Spin(h.name, h.label) // the engine keeps working
+	}
+}
+
+// authorize relays exactly one operator line from the controlling terminal.
+// Without a terminal, stdin is closed: the engine declines.
+func (h *eventView) authorize(e lifecycle.Event) {
+	r := h.r
+	r.ui.Close()
+	if text := lifecycle.StepText(e); text != "" && !r.ui.JSON() {
+		r.ui.Text(strings.Split(strings.TrimRight(text, "\n"), "\n")...)
+	}
+	line, err := readTerminal("Type ok to authorize (anything else declines): ")
+	if err != nil {
+		r.log.Note("no controlling terminal for authorization: %v", err)
+		r.ui.Emit(cliux.Event{Status: cliux.Stop, Step: "authorization",
+			Message: "Authorization needs the operator at a terminal; none is available, so the engine declines"})
+		h.closeStdin()
+		return
+	}
+	r.log.Note("operator input relayed to the engine (%d bytes)", len(line))
+	h.relay(line)
+	if !strings.HasSuffix(line, "\n") {
+		h.closeStdin()
+	}
+}
+
+// suffix is " · target <t> · <elapsed>" for milestones.
+func suffix(target string, d time.Duration) string {
+	s := ""
+	if target != "" {
+		s += " · " + target
+	}
+	if d >= time.Second {
+		s += " · " + d.Round(time.Second).String()
+	}
+	return s
+}
+
+// boundRelease returns the release a workspace was initialized from: its
+// Makefile is a symlink into an installed release
+// (…/releases/sha256-<hex>/<platform>/oklab/Makefile). "" if it is not bound.
+func boundRelease(workspace string) (string, error) {
+	path := filepath.Join(workspace, "Makefile")
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		return "", nil
+	}
+	target, err := os.Readlink(path)
+	if err != nil {
+		return "", err
+	}
+	m := boundMakefile.FindStringSubmatch(filepath.ToSlash(target))
+	if m == nil {
+		return "", fmt.Errorf("%s does not point into an installed release", path)
+	}
+	return "sha256:" + m[1], nil
+}
+
+var boundMakefile = regexp.MustCompile(`/releases/sha256-([0-9a-f]{64})/[A-Za-z0-9_.-]+/oklab/Makefile$`)
+var releaseDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
+func installedReleaseDir(release string) string {
+	cache, err := installerrelease.DefaultCacheRoot()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(cache, "sha256-"+strings.TrimPrefix(release, "sha256:"), runtime.GOOS+"-"+runtime.GOARCH)
+}
+
+// resolve derives release, topology and workspace kind (F-6). A workspace
+// bound to a release supplies it; an explicit --release that differs stops.
+// A v1 release confirms the workspace through the read-only workspace-info
+// target before any lifecycle target, and its answer is binding.
+func (r *byohRun) resolve(f *byohFlags) (string, error) {
+	bound, err := boundRelease(f.workspace)
+	if err != nil {
+		return "", r.stop(err)
+	}
+	switch {
+	case f.release == "" && bound == "":
+		return "", r.stop(fmt.Errorf("%s is not an initialized OpenKubes workspace (run ok init, or pass --release)", f.workspace))
+	case f.release == "":
+		f.release = bound
+	case bound != "" && bound != f.release:
+		return "", r.stop(fmt.Errorf("%s is bound to release %s, not %s", f.workspace, bound, f.release))
+	}
+	if f.topology == "" && bound == "" {
+		return "", r.stop(fmt.Errorf("%s is not bound to a BYOH release; pass --topology byoh", f.workspace))
+	}
+	r.release = f.release
+	if !lifecycle.ImplementsV1(installedReleaseDir(f.release)) {
+		kind, err := readWorkspaceKind(f.workspace)
+		if err != nil {
+			return "", r.stop(err)
+		}
+		return kind, nil
+	}
+	launch, err := r.prepare([]string{"--no-print-directory", "workspace-info"})
+	if err != nil {
+		return "", err
+	}
+	if err := outsideRelease(f.workspace, launch.Dir); err != nil {
+		return "", r.stop(err)
+	}
+	if !lifecycle.ImplementsV1(launch.Dir) {
+		return "", r.stop(fmt.Errorf("release %s changed during verification", f.release))
+	}
+	res, err := r.engine(launch, f.workspace, "workspace-info", "Workspace "+f.workspace, true)
+	if err != nil {
+		return "", err
+	}
+	if res == nil || res.Workspace == nil {
+		return "", r.stop(errors.New("workspace-info reported no workspace metadata"))
+	}
+	info := res.Workspace
+	switch {
+	case info.Runtime.IndexDigest != f.release:
+		return "", r.stop(fmt.Errorf("the engine runs release %s, not %s", info.Runtime.IndexDigest, f.release))
+	case info.Topology != "byoh" || (f.topology != "" && f.topology != info.Topology):
+		return "", r.stop(fmt.Errorf("workspace topology is %q, not byoh", info.Topology))
+	case info.Kind != "management" && info.Kind != "workload":
+		return "", r.stop(fmt.Errorf("workspace kind %q is not management or workload", info.Kind))
+	}
+	fields := map[string]string{"kind": info.Kind, "target": info.Target, "release": info.Runtime.IndexDigest,
+		"tree": info.Runtime.TreeDigest, "engine": info.EngineCommit}
+	if info.ManagementUID != "" {
+		fields["management_uid"] = info.ManagementUID
+	}
+	r.ui.Emit(cliux.Event{Status: cliux.Info, Step: "workspace", Message: fmt.Sprintf("Workspace %s · %s %s", f.workspace, info.Kind, info.Target), Fields: fields})
+	return info.Kind, nil
 }
 
 func prepareByoh(release string, makeArgs []string) (installerrelease.Launch, error) {
@@ -301,11 +682,19 @@ func runByohInitWith(args []string, stdin io.Reader, stdout, stderr io.Writer, s
 	if err != nil {
 		return err
 	}
+	if f.release == "" || !hasFlag(args, "--workspace") {
+		return errors.New("ok init needs --release and --workspace (or run ok init in a terminal for the wizard)\n" + byohUsage)
+	}
 	run, err := newByohRun("ok init", f, start, stdin, stdout, stderr)
 	if err != nil {
 		return err
 	}
 	defer run.close()
+	if f.management != "" {
+		if bound, err := boundRelease(f.management); err == nil && bound != "" && bound != f.release {
+			return run.stop(fmt.Errorf("management workspace %s is bound to release %s, not %s", f.management, bound, f.release))
+		}
+	}
 	launch, err := run.prepare(nil)
 	if err != nil {
 		return err
@@ -321,10 +710,15 @@ func runByohInitWith(args []string, stdin io.Reader, stdout, stderr io.Writer, s
 	if f.management != "" {
 		launch.Args = append(launch.Args, "MANAGEMENT="+f.management)
 	}
-	if err := run.step(launch, "", "init", "Workspace "+f.workspace); err != nil {
+	if _, err := run.step(launch, "", "init", "Workspace "+f.workspace); err != nil {
 		return err
 	}
-	run.ui.Info("Next: ok up --topology byoh --release "+f.release+" --workspace "+f.workspace, nil)
+	if f.management != "" {
+		run.ui.Info("Next, the management administrator: ok authorize --workspace "+f.management+" --workload "+f.workspace, nil)
+		run.ui.Info("Then the workload operator: ok up --workspace "+f.workspace, nil)
+	} else {
+		run.ui.Info("Next: ok up --workspace "+f.workspace, nil)
+	}
 	return nil
 }
 
@@ -338,9 +732,9 @@ func runByohUpWith(args []string, stdin io.Reader, stdout, stderr io.Writer, sta
 		return err
 	}
 	defer run.close()
-	kind, err := readWorkspaceKind(f.workspace)
+	kind, err := run.resolve(&f)
 	if err != nil {
-		return run.stop(err)
+		return err
 	}
 	steps := byohDay0[kind]
 	if f.from != "" {
@@ -358,12 +752,13 @@ func runByohUpWith(args []string, stdin io.Reader, stdout, stderr io.Writer, sta
 		if err := outsideRelease(f.workspace, launch.Dir); err != nil {
 			return run.stop(err)
 		}
-		if err := run.step(launch, f.workspace, step, "make "+step); err != nil {
-			run.ui.Info("Continue with: ok up --topology byoh --release "+f.release+" --workspace "+f.workspace+" --from "+step, nil)
+		if _, err := run.step(launch, f.workspace, step, "make "+step); err != nil {
+			run.ui.Info("Continue with: ok up --workspace "+f.workspace+" --from "+step, nil)
 			return err
 		}
 	}
-	run.ui.Emit(cliux.Event{Status: cliux.OK, Message: kind + " Day-0 sequence completed in " + f.workspace})
+	run.ui.Emit(cliux.Event{Status: cliux.OK, Message: kind + " Day-0 sequence completed in " + f.workspace,
+		Fields: map[string]string{"runs": strings.Join(run.runs, " ")}})
 	return nil
 }
 
@@ -385,9 +780,9 @@ func runByohSingleWith(command string, args []string, stdin io.Reader, stdout, s
 		return err
 	}
 	defer run.close()
-	kind, err := readWorkspaceKind(f.workspace)
+	kind, err := run.resolve(&f)
 	if err != nil {
-		return run.stop(err)
+		return err
 	}
 	target := action.management
 	if kind == "workload" {
@@ -411,7 +806,57 @@ func runByohSingleWith(command string, args []string, stdin io.Reader, stdout, s
 			}
 		}
 	}
-	return run.step(launch, f.workspace, target, "make "+target)
+	res, err := run.step(launch, f.workspace, target, "make "+target)
+	if err != nil {
+		return err
+	}
+	if command == "authorize" && res != nil && res.AdministratorBinding != nil {
+		return run.transferBinding(f.workload, *res.AdministratorBinding)
+	}
+	return nil
+}
+
+func hasFlag(args []string, name string) bool {
+	for _, a := range args {
+		if a == name || strings.HasPrefix(a, name+"=") {
+			return true
+		}
+	}
+	return false
+}
+
+func flagValue(args []string, name string) string {
+	for i, a := range args {
+		if a == name && i+1 < len(args) {
+			return args[i+1]
+		}
+		if strings.HasPrefix(a, name+"=") {
+			return strings.TrimPrefix(a, name+"=")
+		}
+	}
+	return ""
+}
+
+// routeByoh reports whether a lifecycle command line belongs to the BYOH
+// path: an explicit --topology byoh, or no --topology at all in (or for) a
+// workspace whose Makefile is bound to an installed release.
+func routeByoh(args []string) bool {
+	if isByohTopology(args) {
+		return true
+	}
+	if hasFlag(args, "--topology") {
+		return false
+	}
+	ws := flagValue(args, "--workspace")
+	if ws == "" {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return false
+		}
+		ws = cwd
+	}
+	bound, err := boundRelease(ws)
+	return err == nil && bound != ""
 }
 
 func indexOf(values []string, value string) int {

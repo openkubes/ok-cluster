@@ -23,7 +23,7 @@ const byohTestCommit = "0123456789abcdef0123456789abcdef01234567"
 
 // installByohRelease installs a signed test release whose runtime manifest is
 // complete or not, and makes the CLI trust its key for the test.
-func installByohRelease(t *testing.T, complete bool) string {
+func installByohRelease(t *testing.T, complete bool, extra ...string) string {
 	t.Helper()
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
@@ -34,13 +34,17 @@ func installByohRelease(t *testing.T, complete bool) string {
 	if complete {
 		missing = `[]`
 	}
-	for path, content := range map[string]string{
+	files := map[string]string{
 		"bin/make":            "#!/bin/sh\nexit 0\n",
 		"oklab/Makefile":      "help:\n",
 		"oklab/.oklab-commit": byohTestCommit + "\n",
 		"ok-runtime.json": `{"format":"ok-installer-runtime/v1","platform":"` + platform + `","oklabCommit":"` +
 			byohTestCommit + `","complete":` + map[bool]string{true: "true", false: "false"}[complete] + `,"missing":` + missing + `}`,
-	} {
+	}
+	for _, path := range extra {
+		files[path] = "# test\n"
+	}
+	for path, content := range files {
 		full := filepath.Join(tree, path)
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 			t.Fatal(err)

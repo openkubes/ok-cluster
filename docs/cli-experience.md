@@ -9,10 +9,12 @@ never decides success: a command reports `[OK]` only after the operation itself 
 
 | Prefix | Color | Meaning |
 |---|---|---|
+| `[DEBUG]` | dim | Diagnostics (`--debug` only) |
 | `[OK]` | green | Verified successful completion |
 | `[INFO]` | blue | Essential information |
 | `[WAIT]` | neutral | Operation in progress (in a terminal: an animated green `ok` spinner) |
 | `[WARN]` | yellow | Non-fatal condition requiring attention |
+| `[ERROR]` | red | An error the engine reports |
 | `[FAIL]` | red | Operation failed; the technical log location follows |
 | `[STOP]` | red | A safety or authorization gate prevented continuation; the technical log location follows |
 
@@ -20,18 +22,38 @@ never decides success: a command reports `[OK]` only after the operation itself 
 
 | Mode | Selected by | Behavior |
 |---|---|---|
-| Default | Terminal | Milestones only. The spinner runs during non-interactive operations (release verification), and a static green `[OK]` follows. |
+| Default | Terminal | Milestones (`OK`, `WAIT`, `WARN`, `ERROR`, `FAIL`, `STOP`) with target and elapsed time, the bound plan and the authorization result. During work an animated green `ok` spinner runs. No percentages are invented. |
 | Plain | `CI`, `NO_COLOR`, `TERM=dumb` or non-terminal output | Same events, without colors or animation |
-| Verbose | `--verbose` | Adds the technical details of each event: release, tree digest, OKLab commit, directories |
-| JSON | `--json` | One `ok-cli-event/v1` object per line on stdout, without colors or animation. Engine output goes to stderr. |
+| Verbose | `--verbose` | Adds `INFO` events and technical details: release, tree digest, OKLab commit, run IDs, directories |
+| Debug | `--debug` | Adds `DEBUG` events and, on failure, an excerpt of the technical log |
+| JSON | `--json` | NDJSON only on stdout: the engine's `ok-lifecycle/v1` events unchanged, plus the CLI's own `ok-cli-event/v1` milestones. No spinner, no colors, no engine output. |
 
 `ok-cli-event/v1` has these fields:
 
 - `format`, `time`, `command`, `status`, `message`;
 - optionally `step`, `fields` (string map) and `log` (the technical log path on `FAIL`/`STOP`).
 
-OKLab steps write their own plans and typed confirmations to the terminal. These pass through in every mode, so no
-spinner is drawn over them. In JSON mode they go to stderr.
+## ok-lifecycle/v1 (structured engine events)
+
+A release whose engine implements the frozen `ok-lifecycle/v1` contract (it ships `oklab/lib/lifecycle_events.py`) is
+observed only through its event stream (`internal/lifecycle`):
+
+- Per Make target the CLI creates a private run directory `$XDG_STATE_HOME/ok/runs/<run_id>/` (mode `0700`, canonical,
+  never reused). It passes `OKC_RUN_ID` and `OKC_RUN_DIR`. A command that runs several targets (`ok up`) groups their run
+  IDs.
+- The engine's stdout and stderr go to the technical log only. The CLI renders the events.
+- `LIFECYCLE_PLAN`: the complete bound plan is shown (operation, role, release, scope, changes, warnings, protections,
+  prerequisites, expiry).
+- `AUTHORIZATION_REQUIRED`: the CLI reads one line from the controlling terminal (`/dev/tty`) and relays exactly that
+  line to the engine. The engine alone accepts exact `ok`. Without a terminal, stdin is closed and the engine declines.
+  The CLI never generates `ok`, has no `--yes`, and never carries an authorization from one plan to another.
+- Success requires all of the following: a gapless, valid stream ending in `LIFECYCLE_RESULT` with outcome `success`;
+  an identical `result.json`; and process exit status 0. A missing stream, a missing result, a gap or any
+  inconsistency is `[FAIL]`. `stopped` and `interrupted` are `[STOP]`. Every failure shows the run directory and the
+  evidence path.
+
+Older verified releases keep their legacy behavior: OKLab writes plans and confirmations to the terminal, and the CLI
+reports milestones around them. In JSON mode that output goes to stderr.
 
 ## Technical logs
 
@@ -66,19 +88,37 @@ shared function (`cliux.Confirm`).
 
 The BYOH lifecycle commands use the renderer:
 
-- `ok init`, `ok up`, `ok status`, `ok recover`, `ok down` and the remaining OKLab operator commands (`ok hosts plan|prepare`, `ok commission`, `ok authorize`, `ok kubeconfig`, `ok verify` (alias `ok network-check`), `ok scale-out`, `ok reset`, `ok upgrade`), each with `--topology byoh`, `--verbose` and `--json`; see [byoh-multicluster-acceptance.md](byoh-multicluster-acceptance.md).
-- `status`, `recover` and `down` map to OKLab's `status`/`lifecycle-status`, `recover` and `destroy` targets.
+- `ok init`, `ok up`, `ok status`, `ok verify` and `ok down`, plus the remaining OKLab operator commands:
+  - `ok hosts plan|prepare`, `ok commission`, `ok authorize`, `ok kubeconfig`;
+  - `ok network-check` (the same as `ok verify`), `ok scale-out`, `ok reset`, `ok upgrade`, `ok recover`.
+  See [byoh-multicluster-acceptance.md](byoh-multicluster-acceptance.md).
+- **Workspace and release resolution (F-6).** The workspace defaults to the current directory.
+  - The release comes from the workspace's `Makefile` symlink into the installed release.
+  - With a v1 release, the read-only `make workspace-info` then confirms kind, topology, target and runtime digest.
+  - An explicit `--release` or `--topology` that differs stops before any lifecycle target. `--topology byoh` and
+    `--release` remain accepted.
+- **`ok init` wizard.** In a terminal, `ok init` without arguments asks only what the workspace needs: kind,
+  management workspace for a workload, directory and release. It offers validated defaults, refuses non-empty
+  directories, shows a summary and asks for `ok`.
+  - The non-interactive path is `ok init --release … --workspace … [--management …]`.
+  - Neither path changes infrastructure, and neither authorizes anything.
+- **Administrator binding (F-7).** After a successful `ok authorize --workload <ws>`, the CLI shows the sealed binding
+  digest. After a separate `ok` at the terminal, it writes `administrator.sha256` into the workload's `day0.yaml`; no
+  other line changes. Without confirmation, it prints the manual step. The workload operator still runs `ok up`
+  under their own role.
+- **Status mapping.** `status`, `recover` and `down` map to OKLab's `status`/`lifecycle-status`, `recover` and
+  `destroy` targets.
+- **`ok version`.** It prints version and revision, plus the build artifact (`-X main.artifact=…`). If the effective
+  installer trust root expires within 45 days (acceptance builds), it also prints that expiry: a warning 7 days
+  before expiry, and `STOP` after it. The released CLI must be restored before then (F-9).
 
 Same-Plane commands keep their current output in this change. They use the shared confirmation, and their move to the
 renderer follows separately, so that existing scripts and tests stay compatible.
 
 ## Coordination with OKLab (Codex)
 
-The CLI and OKLab need these points agreed:
-
-1. **Confirmation token:** OKLab's typed confirmation becomes `ok`, case-insensitive and complete. OKLab currently asks
-   for `Okay`. Resource-specific confirmations stay exact.
-2. **Gate marker:** OKLab keeps reporting refused gates as a line starting with `STOP:` (the CLI shows them as
-   `[STOP]`).
-3. **Optional later step:** OKLab emits `ok-cli-event/v1` lines for its milestones, so that the CLI can show them in
-   default mode without the full engine output.
+The interface is the frozen `ok-lifecycle/v1` contract: run directory, event envelope, plan, authorization and result
+projections, `workspace-info`, and the authorization handshake. The engine owns planning, authorization and every
+lifecycle action. The CLI owns presentation, input relay and the success decision described above. For v1 engine
+authorizations, the engine accepts only exact lowercase `ok`. The CLI's own `cliux.Confirm` rule applies to CLI-side
+confirmations only.
