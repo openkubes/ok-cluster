@@ -1,6 +1,6 @@
 # BYOH multi-cluster acceptance through the OK CLI
 
-This document maps the qualified OKLab multi-cluster lifecycle (OKLab `ae34ada`, tree `f166541`) to the OK CLI. Every
+This document maps the qualified OKLab multi-cluster lifecycle (OKLab `dc54842`, tree `acc4fc9`) to the OK CLI. Every
 step runs OKLab's own documented operator target, from the verified Universal Installer release
 (`installerrelease.PrepareLaunch`). The CLI adds no lifecycle logic, gate or confirmation of its own, and it removes
 none of OKLab's.
@@ -47,7 +47,7 @@ For each step, record:
 
 `--json` gives a machine-readable record (`ok-cli-event/v1`). Acceptance requires all of the following:
 
-- the release is pinned by digest, and `ok installer verify --json` names OKLab `ae34ada17af73bbc64f9765c883117beb2b1b57b`;
+- the release is pinned by digest, and `ok installer verify --json` names OKLab `dc54842f0cceb0418a187d5608521107e76ad640`;
 - `BYOH RUNTIME COMPLETE` holds;
 - each step reaches `[OK]` without any gate being bypassed;
 - the final Clean-State Acceptance passes.
