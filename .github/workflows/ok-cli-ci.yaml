@@ -156,6 +156,12 @@ jobs:
           cache: true
           cache-dependency-path: ok-cluster/go.sum
 
+      # The attribution check lists the module graph of every release platform
+      # offline (GOPROXY=off); populate the module cache first (go.sum-verified).
+      - name: Download Go modules
+        working-directory: ok-cluster
+        run: go mod download
+
       - name: Stage digest-pinned Cilium artifact
         run: python3 ok-cluster/scripts/prepare_cilium_chart.py --cache "$RUNNER_TEMP/cilium-1.19.6.tgz"
 

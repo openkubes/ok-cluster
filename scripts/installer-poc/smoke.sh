@@ -14,6 +14,8 @@ done
 [ "$absent" = yes ] || { echo "FAIL: the proof environment still provides development tools" >&2; exit 1; }
 
 PATH="$rel/bin:$PATH"; export PATH
+# Release content never writes into the release (as root the read-only tree would not stop it).
+PYTHONDONTWRITEBYTECODE=1; export PYTHONDONTWRITEBYTECODE
 echo "== Packaged runtime"
 cat "$rel/ok-runtime.json"; echo
 python3 -B -I -c 'import sys, ssl, yaml, json, hashlib; print("python", sys.version.split()[0], "yaml", yaml.__version__, "prefix", sys.prefix)'
@@ -26,6 +28,9 @@ cp -R "$rel/oklab/." "$scratch/"   # the tests write next to themselves; the rel
 chmod -R u+w "$scratch"
 (cd "$scratch" && python3 -B tests/test_provision_inputs.py 2>&1 | tail -3)
 rm -rf "$scratch"
+
+echo "== BYOH operator artifacts, re-verified offline with OKLab's own checks"
+python3 -I -B "$rel/libexec/operator_artifacts.py" check "$rel"
 
 echo "== Remaining operator-machine tools used by OKLab (report only)"
 for tool in sh bash ssh ssh-keygen scp openssl curl tar shasum sha256sum gpg kubectl kustomize kind; do

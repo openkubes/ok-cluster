@@ -697,6 +697,15 @@ func runContext(ctx context.Context, arguments []string, stdout, stderr io.Write
 }
 
 func dispatchContext(ctx context.Context, arguments []string, stdout, stderr io.Writer) error {
+	if len(arguments) >= 1 && arguments[0] == "up" && isByohTopology(arguments[1:]) {
+		return runByohUp(arguments[1:], os.Stdin, stdout, stderr)
+	}
+	if len(arguments) >= 1 && arguments[0] == "init" {
+		if !isByohTopology(arguments[1:]) {
+			return errors.New(byohUsage + "\n\nFor local configuration use ok config init.")
+		}
+		return runByohInit(arguments[1:], os.Stdin, stdout, stderr)
+	}
 	if len(arguments) >= 1 && arguments[0] == "up" {
 		if hasExplicitUpMode(arguments[1:]) {
 			return runOperatorUp(ctx, arguments[1:], os.Stdin, stdout, stderr)

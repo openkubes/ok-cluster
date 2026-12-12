@@ -1,10 +1,13 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"os"
+	"os/exec"
 	"runtime"
 	"time"
 
@@ -12,20 +15,25 @@ import (
 )
 
 // ok installer: fetch, verify and list signed Universal Installer releases in
-// the private release cache. Proof of concept (docs/installer-release-contract.md):
-// it never executes release content and changes no cluster or host.
+// the private release cache (docs/installer-release-contract.md), and start a
+// command of a verified release (docs/byoh-runtime-packaging.md, handoff).
 
 const installerUsage = `usage:
   ok installer pull <registry>/<repository>@sha256:<digest> [--version vX.Y.Z]
   ok installer pull oci-layout:/absolute/path@sha256:<digest> [--version vX.Y.Z]
-  ok installer verify sha256:<digest>
+  ok installer verify sha256:<digest> [--json]
   ok installer list
+  ok installer run sha256:<digest> <command> [args...]
 
 Releases are accepted only by digest and only when signed by a key of this
 CLI's compiled-in trust root. They are unpacked read-only into
 $XDG_DATA_HOME/ok/installer/releases (default ~/.local/share/...). Verify and
 reuse re-check the stored signature with the current trust root and compare
-the installed tree with the signed tree digest.`
+the installed tree with the signed tree digest.
+
+run verifies the release first, then starts <command> from the release's bin/
+only (for example make or python3) with the release handoff in OK_INSTALLER_*
+(release, manifest and tree digests, OKLab commit, release directory).`
 
 // installerTrustRoot is replaced only in development builds (build tag
 // okinstallerdev); production builds always use the compiled-in trust root.
@@ -73,7 +81,8 @@ func runInstaller(arguments []string, stdout, stderr io.Writer) error {
 		printInstallerRecord(stdout, state, res.Record, res.Directory)
 		return nil
 	case "verify":
-		if len(arguments) != 2 {
+		jsonOutput := len(arguments) == 3 && arguments[2] == "--json"
+		if len(arguments) != 2 && !jsonOutput {
 			return errors.New(installerUsage)
 		}
 		trust, err := installerTrustRoot()
@@ -84,7 +93,33 @@ func runInstaller(arguments []string, stdout, stderr io.Writer) error {
 		if err != nil {
 			return err
 		}
+		if jsonOutput {
+			return json.NewEncoder(stdout).Encode(map[string]string{
+				"index_digest": rec.IndexDigest, "platform": rec.Platform, "manifest_digest": rec.ManifestDigest,
+				"tree_sha256": "sha256:" + rec.TreeSHA256, "oklab_commit": rec.OKLabCommit,
+				"version": rec.Version, "directory": dir,
+			})
+		}
 		printInstallerRecord(stdout, "verified", rec, dir)
+		return nil
+	case "run":
+		if len(arguments) < 3 {
+			return errors.New(installerUsage)
+		}
+		trust, err := installerTrustRoot()
+		if err != nil {
+			return err
+		}
+		launch, err := installerrelease.PrepareLaunch(cache, arguments[1], platform, trust, time.Now(),
+			arguments[2], arguments[3:], os.Environ())
+		if err != nil {
+			return err
+		}
+		cmd := exec.Command(launch.Path, launch.Args...)
+		cmd.Env, cmd.Stdin, cmd.Stdout, cmd.Stderr = launch.Env, os.Stdin, stdout, stderr
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("release command %s: %w", arguments[2], err)
+		}
 		return nil
 	case "list":
 		if len(arguments) != 1 {

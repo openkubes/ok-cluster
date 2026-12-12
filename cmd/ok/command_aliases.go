@@ -13,6 +13,8 @@ func canonicalProductArguments(arguments []string) []string {
 	var command []string
 	consumed := 1
 	switch {
+	case arguments[offset] == "up" && isByohTopology(arguments[offset+1:]):
+		return arguments // BYOH through the verified Universal Installer release
 	case arguments[offset] == "up" && hasExplicitUpMode(arguments[offset+1:]):
 		return arguments // the new operator dispatcher validates exact allowed mode
 	case arguments[offset] == "up" && (len(arguments) == offset+1 ||

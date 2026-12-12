@@ -23,15 +23,60 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  OKLAB_COMMIT: ba0d4afab6ad9b5419798d3a603ec4a683f644d8
+  OKLAB_COMMIT: dc54842f0cceb0418a187d5608521107e76ad640
+  OKLAB_TREE: acc4fc902456a63f237d26c13c1b7e18bc29ee38
   PBS_RELEASE: "20241219"
   PBS_PYTHON: 3.12.8
   MAKE_VERSION: 4.4.1
   MAKE_SHA256: dd16fb1d67bfab79a72f5e8390735c49e3e8e70b4945a15ab1f81ddb78658fb3
 
 jobs:
+  # Producer input D-3: the frozen CAPI bundle, built by OKLab's own builder
+  # (index, manifest and config digests, cosign signature policies of the lock)
+  # and accepted only by OKLab's offline verify. Reproducible from public
+  # inputs, independent of any operator machine.
+  capi-bundle:
+    name: producer CAPI bundle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out the pinned OKLab engine
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: openkubes/ok-lab
+          ref: ${{ env.OKLAB_COMMIT }}
+          path: oklab
+          persist-credentials: false
+
+      - name: Fetch the pinned cosign
+        run: |
+          # sha256 of cosign-linux-amd64 in the sigstore/cosign v3.1.4 release checksums.
+          curl -fsSL --proto '=https' -o "$RUNNER_TEMP/cosign" \
+            https://github.com/sigstore/cosign/releases/download/v3.1.4/cosign-linux-amd64
+          echo "424e2c97d0b45fd7a6b608a87f090f35633f4c23ece5f092d48bba11aaf4bbfa  $RUNNER_TEMP/cosign" | sha256sum -c -
+          chmod 0755 "$RUNNER_TEMP/cosign"
+
+      - name: Build and verify the frozen CAPI bundle with OKLab
+        env:
+          OK_LAB_COSIGN: ${{ runner.temp }}/cosign
+        run: |
+          lock=$(sed -n 's/^CAPI_LOCK=//p' oklab/scripts/mgmt/tools.env)
+          echo "$(sed -n 's/^CAPI_LOCK_SHA256=//p' oklab/scripts/mgmt/tools.env)  oklab/scripts/mgmt/$lock" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bundles"
+          python3 -I -B oklab/lib/capi_bundle.py build "oklab/scripts/mgmt/$lock" "$RUNNER_TEMP/bundles/${lock%.lock}"
+          python3 -I -B oklab/lib/capi_bundle.py verify "oklab/scripts/mgmt/$lock" "$RUNNER_TEMP/bundles/${lock%.lock}"
+
+      - name: Keep the producer input
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: producer-bundles
+          path: ${{ runner.temp }}/bundles
+          retention-days: 7
+          if-no-files-found: error
+
   proof:
     name: ${{ matrix.platform }}
+    needs: capi-bundle
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
@@ -92,10 +137,16 @@ jobs:
           cd "make-${MAKE_VERSION}" && LDFLAGS=-static ./configure --quiet --disable-nls --without-guile && sh build.sh >/dev/null
           ./make --version | head -1; file ./make
 
+      - name: Fetch the producer input
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: producer-bundles
+          path: ${{ runner.temp }}/bundles
+
       - name: Build the runtime tree and a signed development release
         run: |
           bash scripts/installer-poc/build-runtime.sh "$RUNNER_TEMP/runtime" "$RUNNER_TEMP/python.tar.gz" \
-            "$RUNNER_TEMP/make-${MAKE_VERSION}/make" "$GITHUB_WORKSPACE/oklab"
+            "$RUNNER_TEMP/make-${MAKE_VERSION}/make" "$GITHUB_WORKSPACE/oklab" "$RUNNER_TEMP/bundles"
           digest=$("$RUNNER_TEMP/pack" --out "$RUNNER_TEMP/poc/layout" --trust-root "$RUNNER_TEMP/poc/trust-root.json" \
             --oklab-commit "$OKLAB_COMMIT" --tree "${{ matrix.platform }}=$RUNNER_TEMP/runtime")
           cp scripts/installer-poc/smoke.sh "$RUNNER_TEMP/poc/smoke.sh"
@@ -110,7 +161,9 @@ jobs:
               /poc/ok installer pull "oci-layout:/poc/layout@$DIGEST"
               /poc/ok installer pull "oci-layout:/poc/layout@$DIGEST" | head -1
               /poc/ok installer verify "$DIGEST" >/dev/null
-              sh /poc/smoke.sh "$(ls -d /tmp/okdata/ok/installer/releases/sha256-*/*-*)"'
+              sh /poc/smoke.sh "$(ls -d /tmp/okdata/ok/installer/releases/sha256-*/*-*)"
+              /poc/ok installer run "$DIGEST" python3 -I -B -c "import os; print(os.environ[\"OK_INSTALLER_HANDOFF\"], os.environ[\"OK_INSTALLER_OKLAB_COMMIT\"])"
+              if /poc/ok installer run "$DIGEST" /bin/sh -c true 2>/dev/null; then echo "FAIL: command outside the release started"; exit 1; fi'
 
       - name: Operator-machine tools on this runner image (report only)
         run: |
