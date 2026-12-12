@@ -16,7 +16,7 @@ import (
 // verifies both releases, shows the plan, relays the operator's own input and
 // checks the result. A repeated transition is the engine's verified no-op.
 
-const transitionTarget = "release-transition"
+const transitionTarget = "transition-release" // OKLab 0596ecc engine entry
 
 func runByohTransition(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	return runByohTransitionWith(args, stdin, stdout, stderr, startByohLaunch)
@@ -25,9 +25,10 @@ func runByohTransition(args []string, stdin io.Reader, stdout, stderr io.Writer)
 func runByohTransitionWith(args []string, stdin io.Reader, stdout, stderr io.Writer, start byohStarter) error {
 	const name = "ok release-transition"
 	var f byohFlags
-	var to string
+	var from, to string
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
 	flags.SetOutput(stderr)
+	flags.StringVar(&from, "from", "", "original release sha256:<64 hex> (kept for every repeat)")
 	flags.StringVar(&to, "to", "", "target release sha256:<64 hex>")
 	flags.StringVar(&f.workspace, "workspace", "", "absolute workspace directory (default: current directory)")
 	flags.BoolVar(&f.verbose, "verbose", false, "add INFO events and technical details")
@@ -36,8 +37,8 @@ func runByohTransitionWith(args []string, stdin io.Reader, stdout, stderr io.Wri
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	if flags.NArg() != 0 || !releaseDigest.MatchString(to) {
-		return errors.New("usage: ok release-transition --to sha256:<digest> [--workspace /abs/ws] [--verbose|--debug|--json]")
+	if flags.NArg() != 0 || !releaseDigest.MatchString(from) || !releaseDigest.MatchString(to) || from == to {
+		return errors.New("usage: ok release-transition --from sha256:<original> --to sha256:<target> [--workspace /abs/ws] [--verbose|--debug|--json]")
 	}
 	parsed, err := parseByohFlags(name, workspaceArgs(f.workspace), stderr, false, false)
 	if err != nil {
@@ -50,12 +51,18 @@ func runByohTransitionWith(args []string, stdin io.Reader, stdout, stderr io.Wri
 	}
 	defer run.close()
 
-	// Source: the current binding, verified and confirmed by its own engine.
-	source, err := boundRelease(f.workspace)
-	if err != nil || source == "" {
-		return run.stop(fmt.Errorf("%s is not bound to an installed release", f.workspace))
+	// The workspace is bound to the original (first run) or already to the
+	// target (repeat or resume). The original digest stays the engine's input
+	// in both cases.
+	bound, err := boundRelease(f.workspace)
+	if err != nil || (bound != from && bound != to) {
+		return run.stop(fmt.Errorf("%s is bound to %q, neither --from %s nor --to %s", f.workspace, bound, from, to))
 	}
-	f.release, f.topology = source, "byoh"
+	run.release = from
+	if _, err := run.prepare(nil); err != nil { // the original stays authentic and installed
+		return err
+	}
+	f.release, f.topology = bound, "byoh"
 	before, err := run.workspaceIdentity(&f)
 	if err != nil {
 		return err
@@ -74,7 +81,7 @@ func runByohTransitionWith(args []string, stdin io.Reader, stdout, stderr io.Wri
 		return run.stop(err)
 	}
 	launch.Args = []string{"--no-print-directory", "-f", filepath.Join(launch.Dir, "oklab", "Makefile"),
-		transitionTarget, "ORIGINAL_RELEASE=" + source}
+		transitionTarget, "ORIGINAL_RELEASE=" + from}
 	if _, err := run.engine(launch, f.workspace, transitionTarget, "Release transition", false); err != nil {
 		return err
 	}
@@ -95,7 +102,7 @@ func runByohTransitionWith(args []string, stdin io.Reader, stdout, stderr io.Wri
 			before.Kind, before.Target, before.ManagementUID, after.Kind, after.Target, after.ManagementUID))
 	}
 	run.ui.Emit(cliux.Event{Status: cliux.OK, Message: "Workspace bound to " + to,
-		Fields: map[string]string{"from": source, "engine": after.EngineCommit, "management_uid": after.ManagementUID}})
+		Fields: map[string]string{"from": from, "engine": after.EngineCommit, "management_uid": after.ManagementUID}})
 	run.ui.Info("Next: ok up --workspace "+f.workspace+" (expected: verified no-op)", nil)
 	return nil
 }

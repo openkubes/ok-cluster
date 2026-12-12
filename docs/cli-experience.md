@@ -118,16 +118,18 @@ The BYOH lifecycle commands use the renderer:
   digest. After a separate `ok` at the terminal, it writes `administrator.sha256` into the workload's `day0.yaml`; no
   other line changes. Without confirmation, it prints the manual step. The workload operator still runs `ok up`
   under their own role.
-- **Protected Release Transition.** `ok release-transition --to sha256:<target>` moves a workspace to another signed
+- **Protected Release Transition.** `ok release-transition --from sha256:<original> --to sha256:<target>` moves a workspace to another signed
   release. No component is reinstalled.
   - The CLI first verifies both releases (installer signature and tree; the target must be complete and implement
     `ok-lifecycle/v1`).
   - It records the workspace identity under the source release (`workspace-info`). It then runs the target release's
-    `release-transition` with `ORIGINAL_RELEASE=<source>` in the workspace.
+    `transition-release` with `ORIGINAL_RELEASE=<original>` in the workspace. The original digest stays the input for
+    every repeat and resume, even after the binding has switched.
   - The engine shows its bound plan and accepts one exact `ok`; the CLI relays the operator's own line.
   - Success also requires two checks: the workspace binding must then name the target, and the target's
     `workspace-info` must report the same kind, target and management UID. Anything else is `[FAIL]` or `[STOP]`.
-  - A repeated transition runs the same engine path, which verifies a no-op without a question.
+  - A repeated transition (workspace already bound to the target) runs the same engine path with the original digest.
+    The engine verifies the no-op: no plan and no question.
 - **Status mapping.** `status`, `recover` and `down` map to OKLab's `status`/`lifecycle-status`, `recover` and
   `destroy` targets.
 - **`ok version`.** It prints version and revision, plus the build artifact (`-X main.artifact=…`). If the effective

@@ -83,7 +83,8 @@ const transitionUID = "d3c9fef8-de23-429d-863d-9c037c9e13fe"
 
 // transitionEngine answers workspace-info for whichever release runs it (from
 // the -f Makefile) and, for release-transition, plans, asks once and rebinds the
-// workspace link, or verifies a no-op when it is already bound.
+// workspace link, or verifies a no-op when it is already bound. Both runs must
+// receive the original digest (handoff: retained across repeats).
 func transitionEngine(t *testing.T, source, target string, launches, relays *[]string, uid func() string) byohStarter {
 	releaseOf := func(l installerrelease.Launch) string {
 		for i, a := range l.Args {
@@ -103,6 +104,9 @@ func transitionEngine(t *testing.T, source, target string, launches, relays *[]s
 		info["management_uid"] = uid()
 		inner := fakeEngine(t, info, launches, relays, map[string]engineScript{transitionTarget: func(e *engineRun) error {
 			link := filepath.Join(dir, "Makefile")
+			if got := e.args[len(e.args)-1]; got != "ORIGINAL_RELEASE="+source {
+				t.Errorf("engine input %q, want the original %s", got, source)
+			}
 			now, _ := boundRelease(dir)
 			if now == rel { // already bound: verified no-op
 				return e.finish("success", 0, nil)
@@ -129,11 +133,11 @@ func TestReleaseTransitionPlansOnceRebindsAndRepeatsAsNoop(t *testing.T) {
 	var launches, relays []string
 	var out bytes.Buffer
 	start := transitionEngine(t, source, target, &launches, &relays, func() string { return transitionUID })
-	if err := runByohTransitionWith([]string{"--to", target, "--workspace", ws}, nil, &out, &out, start); err != nil {
+	if err := runByohTransitionWith([]string{"--from", source, "--to", target, "--workspace", ws}, nil, &out, &out, start); err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
 	if got, _ := boundRelease(ws); got != target || strings.Join(relays, "") != "ok\n" ||
-		strings.Join(launches, ",") != "workspace-info,release-transition,workspace-info" ||
+		strings.Join(launches, ",") != "workspace-info,transition-release,workspace-info" ||
 		!strings.Contains(out.String(), "Plan sha256:0b481c9c") || !strings.Contains(out.String(), "[OK] Workspace bound to "+target) {
 		t.Fatalf("bound=%s relays=%q launches=%v\n%s", got, relays, launches, out.String())
 	}
@@ -141,7 +145,7 @@ func TestReleaseTransitionPlansOnceRebindsAndRepeatsAsNoop(t *testing.T) {
 	term2 := &fakeTerminal{}
 	term2.install(t)
 	launches, relays, out = nil, nil, bytes.Buffer{}
-	if err := runByohTransitionWith([]string{"--to", target, "--workspace", ws}, nil, &out, &out, start); err != nil {
+	if err := runByohTransitionWith([]string{"--from", source, "--to", target, "--workspace", ws}, nil, &out, &out, start); err != nil {
 		t.Fatalf("repeat: %v\n%s", err, out.String())
 	}
 	if len(term2.prompts) != 0 || len(relays) != 0 || strings.Contains(out.String(), "Plan sha256") {
@@ -157,7 +161,7 @@ func TestReleaseTransitionFailsClosed(t *testing.T) {
 	var launches, relays []string
 	var out bytes.Buffer
 	start := transitionEngine(t, source, target, &launches, &relays, func() string { return transitionUID })
-	if err := runByohTransitionWith([]string{"--to", target, "--workspace", ws}, nil, &out, &out, start); err == nil ||
+	if err := runByohTransitionWith([]string{"--from", source, "--to", target, "--workspace", ws}, nil, &out, &out, start); err == nil ||
 		!strings.Contains(out.String(), "[STOP] Release transition stopped") {
 		t.Fatalf("declined: %v\n%s", err, out.String())
 	}
@@ -176,15 +180,26 @@ func TestReleaseTransitionFailsClosed(t *testing.T) {
 		return transitionUID
 	})
 	out.Reset()
-	if err := runByohTransitionWith([]string{"--to", target, "--workspace", ws}, nil, &out, &out, start); err == nil ||
+	if err := runByohTransitionWith([]string{"--from", source, "--to", target, "--workspace", ws}, nil, &out, &out, start); err == nil ||
 		!strings.Contains(out.String(), "workspace identity changed") {
 		t.Fatalf("identity: %v\n%s", err, out.String())
 	}
-	// Unknown target release: stops before any engine run.
+	// The workspace (now bound to target) matches neither --from nor an unknown --to:
+	// stop before any engine run.
 	launches = nil
 	out.Reset()
 	other := "sha256:" + strings.Repeat("b", 64)
-	if err := runByohTransitionWith([]string{"--to", other, "--workspace", ws}, nil, &out, &out, start); err == nil ||
+	if err := runByohTransitionWith([]string{"--from", source, "--to", other, "--workspace", ws}, nil, &out, &out, start); err == nil ||
+		len(launches) != 0 || !strings.Contains(out.String(), "neither --from") {
+		t.Fatalf("unrelated binding: %v %v\n%s", err, launches, out.String())
+	}
+	// Unknown target from the original binding: one workspace-info, then stop before the transition.
+	_, _, ws2 := twoV1Releases(t)
+	src2, _ := boundRelease(ws2)
+	launches = nil
+	out.Reset()
+	if err := runByohTransitionWith([]string{"--from", src2, "--to", other, "--workspace", ws2}, nil, &out, &out,
+		transitionEngine(t, src2, other, &launches, &relays, func() string { return transitionUID })); err == nil ||
 		len(launches) != 1 || launches[0] != "workspace-info" {
 		t.Fatalf("unknown target: %v %v\n%s", err, launches, out.String())
 	}
