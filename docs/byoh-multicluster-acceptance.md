@@ -37,6 +37,19 @@ its documented host operations. The CLI has no infrastructure access.
 - a second `scale-out` (S-1);
 - `scale-in`.
 
+## Run 6 runner (v1.1.0)
+
+`scripts/acceptance/run6.sh <step>` walks the fixed criteria A0–A16 one step per call (`a0`, `a1`, `init`, `a2` …
+`a16`; `status` prints the ledger). It starts the regular CLI at the operator's terminal: every plan is shown there and
+only the operator's own typed `ok` authorizes it. The runner never writes to stdin, never passes `--yes` and never
+retries. After each command `run6_check.py` judges the new lifecycle runs: gapless events, `result.json` identical to
+the terminal event, the outcome, and the number of `ok` (a fixed number, or exactly one per bound plan). No-op steps
+also prove the workspace byte-identical. Each step's evidence is sealed with `SHA256SUMS` and recorded in
+`ledger.tsv`; a step runs only after the previous one passed, and a FAIL means a corrected candidate and a restart
+at `a0`. A5 follows R5: Ctrl-C during provisioning, then `ok down` stops without change and names `ok up`; A6
+continues with `ok up`. Configuration comes only from the environment (`RUN6_*`, `XDG_STATE_HOME`); see the header
+of the script. `python3 -m unittest scripts/acceptance/test_run6_check.py` checks the judge offline.
+
 ## Acceptance evidence
 
 For each step, record:

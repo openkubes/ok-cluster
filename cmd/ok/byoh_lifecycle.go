@@ -42,7 +42,7 @@ const byohUsage = `usage: ok <command> [--workspace /abs/<workspace>] [--release
   ok kubeconfig                              verify workload TLS and export a private kubeconfig
   ok verify (alias ok network-check)         confirm temporary fixtures, verify workload networking
   ok scale-out | ok reset | ok upgrade       OKLab scale-out, native reset with hard clean, upgrade
- any workspace:
+ management workspace (v1.1.0):
   ok release-transition --from sha256:<original> --to sha256:<target>
                                              move the workspace to another signed release (one bound plan, one ok)
 
