@@ -202,3 +202,9 @@ func TestLogIsPrivateAndGateClassifiesStops(t *testing.T) {
 		t.Fatalf("JSON mode must keep stdout machine-readable: %q %q", stdout.String(), stderr.String())
 	}
 }
+
+func TestSpinnerShowsRunningTimeForLongSteps(t *testing.T) {
+	if runningFor(9*time.Second) != "" || runningFor(135*time.Second+400*time.Millisecond) != " · running 2m15s" {
+		t.Fatalf("%q %q", runningFor(9*time.Second), runningFor(135*time.Second))
+	}
+}

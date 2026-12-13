@@ -234,8 +234,10 @@ func (r *Renderer) Start(step, msg string, interactive bool) *Activity {
 		frames := []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 		ticker := time.NewTicker(r.tick)
 		defer ticker.Stop()
+		started := time.Now()
 		for i := 0; ; i++ {
-			fmt.Fprintf(r.out, "%s%s%s ok%s %s", ansiClear, colors[OK], frames[i%len(frames)], ansiReset, msg)
+			fmt.Fprintf(r.out, "%s%s%s ok%s %s%s", ansiClear, colors[OK], frames[i%len(frames)], ansiReset, msg,
+				runningFor(time.Since(started)))
 			select {
 			case <-stop:
 				fmt.Fprint(r.out, ansiClear)
@@ -245,6 +247,15 @@ func (r *Renderer) Start(step, msg string, interactive bool) *Activity {
 		}
 	}()
 	return a
+}
+
+// runningFor is the visible progress of a long step without events (for
+// example a Kubernetes rollout): the time it has been running, from 10s on.
+func runningFor(d time.Duration) string {
+	if d < 10*time.Second {
+		return ""
+	}
+	return " · running " + d.Truncate(time.Second).String()
 }
 
 func (r *Renderer) stopSpinnerLocked() {
