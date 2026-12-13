@@ -22,6 +22,8 @@ const installerUsage = `usage:
   ok installer pull <registry>/<repository>@sha256:<digest> [--version vX.Y.Z]
   ok installer pull oci-layout:/absolute/path@sha256:<digest> [--version vX.Y.Z]
   ok installer verify sha256:<digest> [--json]
+  ok installer describe-development /absolute/runtime
+  ok installer verify-development sha256:<tree-digest> /absolute/runtime
   ok installer list
   ok installer run sha256:<digest> <command> [args...]
 
@@ -33,7 +35,10 @@ the installed tree with the signed tree digest.
 
 run verifies the release first, then starts <command> from the release's bin/
 only (for example make or python3) with the release handoff in OK_INSTALLER_*
-(release, manifest and tree digests, OKLab commit, release directory).`
+(release, manifest and tree digests, OKLab commit, release directory).
+
+verify-development checks the contents of a local development runtime without
+installing or launching it. It does not verify a release signature.`
 
 // installerTrustRoot is replaced only in development builds (build tag
 // okinstallerdev); production builds always use the compiled-in trust root.
@@ -45,6 +50,36 @@ func runInstaller(arguments []string, stdout, stderr io.Writer) error {
 		return nil
 	}
 	platform := runtime.GOOS + "/" + runtime.GOARCH
+	if arguments[0] == "development-session" {
+		if len(arguments) < 3 {
+			return errors.New("development-session requires a runtime and at least one workspace")
+		}
+		session, err := installerrelease.DevelopmentSession(arguments[1], arguments[2:]...)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(stdout).Encode(session)
+	}
+	if arguments[0] == "describe-development" {
+		if len(arguments) != 2 {
+			return errors.New(installerUsage)
+		}
+		record, err := installerrelease.DescribeDevelopmentRuntime(arguments[1], platform)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(stdout).Encode(record)
+	}
+	if arguments[0] == "verify-development" {
+		if len(arguments) != 3 {
+			return errors.New(installerUsage)
+		}
+		record, err := installerrelease.VerifyDevelopmentRuntime(arguments[2], arguments[1], platform)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(stdout).Encode(record)
+	}
 	cache, err := installerrelease.DefaultCacheRoot()
 	if err != nil {
 		return err

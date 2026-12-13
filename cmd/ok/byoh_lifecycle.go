@@ -46,6 +46,9 @@ const byohUsage = `usage: ok <command> [--workspace /abs/<workspace>] [--release
   ok release-transition --from sha256:<original> --to sha256:<target>
                                              move the workspace to another signed release (one bound plan, one ok)
 
+Development lab only: add --dev /abs/runtime --release sha256:<tree-digest>
+to every lifecycle command. A system-administered isolated lab session is required.
+
 The workspace defaults to the current directory. Release, topology and
 workspace kind are taken from the initialized workspace and confirmed by the
 engine (make workspace-info); an explicit --release or --topology that differs
@@ -122,8 +125,8 @@ func startByohLaunch(launch installerrelease.Launch, dir string, stdin io.Reader
 }
 
 type byohFlags struct {
-	topology, release, workspace, management, workload string
-	verbose, debug, json                               bool
+	topology, release, workspace, management, workload, dev string
+	verbose, debug, json                                    bool
 }
 
 func parseByohFlags(name string, args []string, stderr io.Writer, withManagement bool, withWorkload ...bool) (byohFlags, error) {
@@ -131,6 +134,7 @@ func parseByohFlags(name string, args []string, stderr io.Writer, withManagement
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	flags.StringVar(&f.topology, "topology", "", "byoh")
+	flags.StringVar(&f.dev, "dev", "", "unsigned runtime directory in the isolated lab session")
 	flags.StringVar(&f.release, "release", "", "installed release digest sha256:<64 hex>")
 	flags.StringVar(&f.workspace, "workspace", "", "absolute workspace directory")
 	flags.BoolVar(&f.verbose, "verbose", false, "add INFO events and technical details")
@@ -158,7 +162,10 @@ func parseByohFlags(name string, args []string, stderr io.Writer, withManagement
 		}
 		f.workspace = cwd
 	}
-	for _, p := range []string{f.workspace, f.management, f.workload} {
+	if hasFlag(args, "--dev") && (f.dev == "" || f.release == "") {
+		return f, fmt.Errorf("--dev requires an absolute runtime and its SHA-256 tree digest in --release")
+	}
+	for _, p := range []string{f.workspace, f.management, f.workload, f.dev} {
 		if p != "" && (!byohPath.MatchString(p) || filepath.Clean(p) != p) {
 			return f, fmt.Errorf("%q must be an absolute, clean path of letters, digits and . _ / -", p)
 		}
@@ -176,10 +183,28 @@ type byohRun struct {
 	stdout  io.Writer
 	stderr  io.Writer
 	release string
+	dev     string
 	runs    []string // ok-lifecycle/v1 run IDs of this command, in order
 }
 
 func newByohRun(command string, f byohFlags, start byohStarter, stdin io.Reader, stdout, stderr io.Writer) (*byohRun, error) {
+	if f.dev != "" {
+		switch command {
+		case "ok init", "ok up", "ok down", "ok recover", "ok status", "ok commission", "ok authorize",
+			"ok hosts plan", "ok hosts prepare", "ok kubeconfig", "ok verify", "ok network-check":
+		default:
+			return nil, fmt.Errorf("%s is outside the functional development lifecycle", command)
+		}
+		workspaces := []string{f.workspace}
+		for _, path := range []string{f.management, f.workload} {
+			if path != "" {
+				workspaces = append(workspaces, path)
+			}
+		}
+		if _, err := installerrelease.DevelopmentSession(f.dev, workspaces...); err != nil {
+			return nil, err
+		}
+	}
 	mode := cliux.DetectMode(cliux.Options{JSON: f.json, Verbose: f.verbose || f.debug}, os.Getenv, stdout)
 	dir, err := cliux.LogDir(os.Getenv)
 	if err != nil {
@@ -193,7 +218,7 @@ func newByohRun(command string, f byohFlags, start byohStarter, stdin io.Reader,
 	ui := cliux.New(command, mode, f.verbose || f.debug, stdout)
 	ui.SetDebug(f.debug)
 	return &byohRun{command: command, ui: ui, log: log, start: start,
-		stdin: stdin, stdout: stdout, stderr: stderr, release: f.release}, nil
+		stdin: stdin, stdout: stdout, stderr: stderr, release: f.release, dev: f.dev}, nil
 }
 
 func (r *byohRun) close() {
@@ -214,6 +239,17 @@ func (r *byohRun) stop(err error) error {
 // prepare verifies the release (spinner in a terminal), refuses an incomplete
 // BYOH runtime and returns a launch of the release's make.
 func (r *byohRun) prepare(makeArgs []string) (installerrelease.Launch, error) {
+	if r.dev != "" {
+		launch, err := installerrelease.PrepareDevelopmentLaunch(r.dev, r.release, runtime.GOOS+"/"+runtime.GOARCH, makeArgs, os.Environ())
+		if err != nil {
+			return launch, r.stop(err)
+		}
+		if !lifecycle.ImplementsV1(launch.Dir) {
+			return launch, r.stop(errors.New("development runtime requires the structured lifecycle protocol"))
+		}
+		r.log.Note("verified development build %s, OKLab %s", r.release, launch.Record.OKLabCommit)
+		return launch, nil
+	}
 	activity := r.ui.Start("verify", "Verifying release "+r.release, false)
 	launch, err := prepareByoh(r.release, makeArgs)
 	if err != nil {
@@ -512,6 +548,11 @@ func (h *eventView) handle(e lifecycle.Event) {
 func (h *eventView) authorize(e lifecycle.Event) {
 	r := h.r
 	r.ui.Close()
+	if r.dev != "" {
+		r.log.Note("unexpected terminal authorization request in development session")
+		h.closeStdin()
+		return
+	}
 	if text := lifecycle.StepText(e); text != "" && !r.ui.JSON() {
 		r.ui.Text(strings.Split(strings.TrimRight(text, "\n"), "\n")...)
 	}
@@ -646,23 +687,25 @@ func installedReleaseDir(release string) string {
 // A v1 release confirms the workspace through the read-only workspace-info
 // target before any lifecycle target, and its answer is binding.
 func (r *byohRun) resolve(f *byohFlags) (string, error) {
-	bound, err := boundRelease(f.workspace)
-	if err != nil {
-		return "", r.stop(err)
-	}
-	switch {
-	case f.release == "" && bound == "":
-		return "", r.stop(fmt.Errorf("%s is not an initialized OpenKubes workspace (run ok init, or pass --release)", f.workspace))
-	case f.release == "":
-		f.release = bound
-	case bound != "" && bound != f.release:
-		return "", r.stop(fmt.Errorf("%s is bound to release %s, not %s", f.workspace, bound, f.release))
-	}
-	if f.topology == "" && bound == "" {
-		return "", r.stop(fmt.Errorf("%s is not bound to a BYOH release; pass --topology byoh", f.workspace))
+	if f.dev == "" {
+		bound, err := boundRelease(f.workspace)
+		if err != nil {
+			return "", r.stop(err)
+		}
+		switch {
+		case f.release == "" && bound == "":
+			return "", r.stop(fmt.Errorf("%s is not an initialized OpenKubes workspace (run ok init, or pass --release)", f.workspace))
+		case f.release == "":
+			f.release = bound
+		case bound != "" && bound != f.release:
+			return "", r.stop(fmt.Errorf("%s is bound to release %s, not %s", f.workspace, bound, f.release))
+		}
+		if f.topology == "" && bound == "" {
+			return "", r.stop(fmt.Errorf("%s is not bound to a BYOH release; pass --topology byoh", f.workspace))
+		}
 	}
 	r.release = f.release
-	if !lifecycle.ImplementsV1(installedReleaseDir(f.release)) {
+	if f.dev == "" && !lifecycle.ImplementsV1(installedReleaseDir(f.release)) {
 		kind, err := readWorkspaceKind(f.workspace)
 		if err != nil {
 			return "", r.stop(err)
@@ -841,7 +884,7 @@ func runByohUpWith(args []string, stdin io.Reader, stdout, stderr io.Writer, sta
 	// whole pending sequence as one bound plan: one invocation, one question at
 	// most, a verified no-op without any. The engine decides what is pending,
 	// including the continuation of an interrupted provisioning.
-	if kind == "workload" && lifecycle.UnifiedWorkloadUp(installedReleaseDir(f.release)) {
+	if kind == "workload" && (f.dev != "" || lifecycle.UnifiedWorkloadUp(installedReleaseDir(f.release))) {
 		steps = []string{"up"}
 	}
 	for _, step := range steps {
@@ -944,7 +987,7 @@ func flagValue(args []string, name string) string {
 // path: an explicit --topology byoh, or no --topology at all in (or for) a
 // workspace whose Makefile is bound to an installed release.
 func routeByoh(args []string) bool {
-	if isByohTopology(args) {
+	if hasFlag(args, "--dev") || isByohTopology(args) {
 		return true
 	}
 	if hasFlag(args, "--topology") {

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/openkubes/ok-cluster/internal/cliux"
+	"github.com/openkubes/ok-cluster/internal/installerrelease"
 	"github.com/openkubes/ok-cluster/internal/lifecycle"
 )
 
@@ -87,18 +88,24 @@ func (r *byohRun) transferBinding(workload string, b lifecycle.Binding) error {
 		r.ui.Info("The workload day0.yaml already carries this administrator binding", nil)
 		return nil
 	}
-	lines := []string{"Administrator binding for workload " + b.Workload,
-		"  sha256    " + digest,
-		"  file      " + path}
-	if previous != "" {
-		lines = append(lines, "  replaces  "+previous)
-	}
-	r.ui.Text(lines...)
-	line, err := readTerminal("Type ok to write administrator.sha256 into the workload day0.yaml (anything else skips): ")
-	if err != nil || strings.TrimRight(line, "\r\n") != "ok" {
-		r.log.Note("binding transfer not confirmed")
-		r.ui.Info("Not transferred. "+manual, nil)
-		return nil
+	if r.dev != "" {
+		if _, err := installerrelease.DevelopmentSession(r.dev, workload); err != nil {
+			return r.stop(err)
+		}
+	} else {
+		lines := []string{"Administrator binding for workload " + b.Workload,
+			"  sha256    " + digest,
+			"  file      " + path}
+		if previous != "" {
+			lines = append(lines, "  replaces  "+previous)
+		}
+		r.ui.Text(lines...)
+		line, err := readTerminal("Type ok to write administrator.sha256 into the workload day0.yaml (anything else skips): ")
+		if err != nil || strings.TrimRight(line, "\r\n") != "ok" {
+			r.log.Note("binding transfer not confirmed")
+			r.ui.Info("Not transferred. "+manual, nil)
+			return nil
+		}
 	}
 	tmp, err := os.CreateTemp(workload, ".day0.yaml.*")
 	if err != nil {
