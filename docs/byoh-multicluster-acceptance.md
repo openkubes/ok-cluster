@@ -1,14 +1,14 @@
 # BYOH multi-cluster acceptance through the OK CLI
 
-This document maps the OKLab multi-cluster lifecycle of the integrated candidate (OKLab `1cbac2f`, tree `12aee24`) to the OK CLI. Every
-step runs OKLab's own documented operator target, from the verified Universal Installer release
+This document maps the OKLab multi-cluster lifecycle to the OK CLI. Every step runs OKLab's documented
+operator target from the verified Universal Installer release
 (`installerrelease.PrepareLaunch`). The CLI adds no lifecycle logic or gate of its own, and it removes none of OKLab's. Its only
 own confirmation is the optional administrator-binding transfer into the workload `day0.yaml` (F-7).
 
 Common arguments: `--topology byoh --release sha256:<release> --workspace <dir>`, written `…` below. `--verbose` and
 `--json` are optional. `R` is the release digest.
 
-## Sequence
+## Command reference
 
 | # | Step | OK CLI | OKLab target |
 |---|---|---|---|
@@ -37,32 +37,44 @@ its documented host operations. The CLI has no infrastructure access.
 - a second `scale-out` (S-1);
 - `scale-in`.
 
-## Run 6 runner (v1.1.0)
+## Interactive Run 6 (v1.1.0)
 
-`scripts/acceptance/run6.sh <step>` walks the fixed criteria A0–A16 one step per call (`a0`, `a1`, `init`, `a2` …
-`a16`; `status` prints the ledger). It starts the regular CLI at the operator's terminal: every plan is shown there and
-only the operator's own typed `ok` authorizes it. The runner never writes to stdin, never passes `--yes` and never
-retries. After each command `run6_check.py` judges the new lifecycle runs: gapless events, `result.json` identical to
-the terminal event, the outcome, and the number of `ok` (a fixed number, or exactly one per bound plan). No-op steps
-also prove the workspace byte-identical. Each step's evidence is sealed with `SHA256SUMS` and recorded in
-`ledger.tsv`; a step runs only after the previous one passed, and a FAIL means a corrected candidate and a restart
-at `a0`. A5 follows R5: Ctrl-C during provisioning, then `ok down` stops without change and names `ok up`; A6
-continues with `ok up`. Configuration comes only from the environment (`RUN6_*`, `XDG_STATE_HOME`); see the header
-of the script. `python3 -m unittest scripts/acceptance/test_run6_check.py` checks the judge offline.
+Run the regular CLI at the operator's terminal. The operator reviews each bound plan and types one `ok` to authorize
+it. Use fresh workspaces and the same verified release digest throughout.
+
+1. Complete A0 on the newly provisioned infrastructure. Record the inventory, distinct host assignments, pinned SSH
+   identities, network checks, expected infrastructure state and the clean host readbacks before the first Kubernetes
+   change. Check for Kubernetes, BYOH agents, audit observers, lifecycle files and listeners. Retain the reference for
+   the final comparison.
+2. Verify the signed candidate and initialize the workspaces. Run management `ok up`, then repeat it and require a
+   verified no-op with zero confirmations.
+3. Use the documented management host preparation, commissioning and workload authorization commands. Install and
+   verify protection for workload A, then install and verify protection for workload B.
+4. Repeat `ok up` for A and B. Require verified no-ops, zero confirmations and unchanged workspace identities.
+5. Begin the regular `ok down` of A. Interrupt it with Ctrl-C after the engine records that the Cluster delete has
+   been submitted. Record the exit status, target UID, claim and checkpoint. Repeat `ok down` from the same workspace
+   and release while the original approval is valid. Verify continuation of the original claim. If the interruption
+   lands before the delete, follow OKLab's documented coordinated-destroy recovery for that checkpoint.
+6. Finish teardown of A and verify B's original Cluster UID, reservations, Guard registration and API readiness.
+7. Reinstall A with the same name and workspace. Verify a new Cluster UID and protection.
+8. Use regular `ok down` for both workloads, then for management. Verify the final clean state against A0 and retain
+   teardown and audit evidence.
 
 ## Acceptance evidence
 
 For each step, record:
 
-- the CLI outcome line;
+- the CLI outcome line, exit status, lifecycle run IDs and authorization count;
 - the technical log path (`$XDG_STATE_HOME/ok/logs`);
 - OKLab's own receipts in the workspaces.
 
 `--json` gives a machine-readable record (`ok-lifecycle/v1` engine events and `ok-cli-event/v1`). Acceptance requires all of the following:
 
-- the release is pinned by digest, and `ok installer verify --json` names OKLab `1cbac2f68229ad50cfd61e80eeb9808bb6373f6e`;
+- the release is pinned by digest, and `ok installer verify --json` names the signed OKLab commit pinned by the
+  candidate's installer source;
 - `BYOH RUNTIME COMPLETE` holds;
-- each step reaches `[OK]` without any gate being bypassed;
+- completed operations report `[OK]`. The planned interruption reports an interruption and the continuation reports
+  success for the original claim;
 - the final Clean-State Acceptance passes.
 
-After this acceptance, HA and in-place upgrade qualification follow, on the same release identity.
+Qualify HA, protected in-place upgrade and release transition after Run 6.
