@@ -16,7 +16,11 @@ import (
 	"time"
 )
 
-const developmentPolicyPath = "/etc/openkubes/development.json"
+const (
+	developmentPolicyPath = "/etc/openkubes/development.json"
+	labHostNamespace      = "/run/openkubes/host-net"
+	nsfsMagic             = 0x6e736673
+)
 
 type developmentPolicy struct {
 	UID       int       `json:"uid"`
@@ -62,8 +66,16 @@ func DevelopmentSession(runtimeDir string, workspaces ...string) (string, error)
 	}
 	approved, err := os.Stat(policy.Network)
 	current, currentErr := os.Stat("/proc/self/ns/net")
-	initial, initialErr := os.Stat("/proc/1/ns/net")
-	if err != nil || currentErr != nil || initialErr != nil || !os.SameFile(approved, current) || os.SameFile(initial, current) {
+	// A non-root runner generally cannot follow /proc/1/ns/net. The
+	// administrator pins the host namespace before entering the lab one.
+	if err := systemOwned(labHostNamespace); err != nil {
+		return "", err
+	}
+	initial, initialErr := os.Stat(labHostNamespace)
+	var filesystem syscall.Statfs_t
+	if err != nil || currentErr != nil || initialErr != nil ||
+		syscall.Statfs(labHostNamespace, &filesystem) != nil || filesystem.Type != nsfsMagic ||
+		!os.SameFile(approved, current) || os.SameFile(initial, current) {
 		return "", fmt.Errorf("process is outside the configured lab network namespace")
 	}
 	status, err := os.ReadFile("/proc/self/status")
