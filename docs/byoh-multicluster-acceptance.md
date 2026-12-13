@@ -57,8 +57,9 @@ it. Use fresh workspaces and the same verified release digest throughout.
    lands before the delete, follow OKLab's documented coordinated-destroy recovery for that checkpoint.
 6. Finish teardown of A and verify B's original Cluster UID, reservations, Guard registration and API readiness.
 7. Reinstall A with the same name and workspace. Verify a new Cluster UID and protection.
-8. Use regular `ok down` for both workloads, then for management. Verify the final clean state against A0 and retain
-   teardown and audit evidence.
+8. Use regular `ok down` for both workloads, then for management. Verify the final clean state against A0. Check
+   that the retired audit observers and segment timers are inactive and the retired host pins are absent from active
+   collector trust. Verify the retained audit archives and preserve the original pin and teardown evidence.
 
 ## Acceptance evidence
 
