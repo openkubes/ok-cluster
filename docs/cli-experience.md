@@ -126,6 +126,12 @@ The BYOH lifecycle commands use the renderer:
   - With a v1 release, the read-only `make workspace-info` then confirms kind, topology, target and runtime digest.
   - An explicit `--release` or `--topology` that differs stops before any lifecycle target. `--topology byoh` and
     `--release` remain accepted.
+  - `ok <command> --workspace /abs/<ws>` and the same command run inside the workspace are equivalent: routing, flags
+    and help (`ok up --help`, `ok help up`) are the same. Only a workspace bound to an installed release routes to BYOH;
+    everything else keeps the Same-Plane/Runner path.
+- **Repeated lifecycle.** The CLI keeps no client-side lifecycle state. `ok up`, a repeated `ok up` (verified no-op),
+  `ok down` and a new `ok up` for the next cluster generation are each decided by the engine. Every bound plan takes
+  one personal `ok`.
 - **`ok init` wizard.** In a terminal, `ok init` without arguments asks only what the workspace needs: kind,
   management workspace for a workload, directory and release. It offers validated defaults, refuses non-empty
   directories, shows a summary and asks for `ok`.

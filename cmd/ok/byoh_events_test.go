@@ -749,3 +749,97 @@ func TestExplicitWorkspaceAndCurrentDirectoryRouteAlike(t *testing.T) {
 		t.Fatalf("unbound workspace must not route to BYOH: %v", got)
 	}
 }
+
+// The complete workload lifecycle through the regular CLI, alternately with an
+// explicit --workspace and inside the workspace: up (one ok), verified no-op,
+// down (one ok), up of a new cluster generation (one ok), verified no-op, down.
+// The CLI keeps no client-side state that could block the next generation.
+func TestFullWorkloadLifecycleThroughTheRegularCLI(t *testing.T) {
+	digest := installByohRelease(t, true, lifecycle.EngineMarkerFile, lifecycle.UnifiedUpMarkerFile)
+	state, _ := filepath.EvalSymlinks(t.TempDir())
+	t.Setenv("XDG_STATE_HOME", state)
+	ws := boundWorkspace(t, digest, "workload")
+	present, generation := false, 0
+	base := frozenPlan(t) // read before the test changes directories
+	bound := func(e *engineRun, changes []string, summary string) bool {
+		plan := map[string]any{}
+		for k, v := range base {
+			plan[k] = v
+		}
+		plan["changes"], plan["summary"] = changes, summary
+		e.emit("INFO", lifecycle.CodePlan, "Review the workload plan.", "plan", map[string]any{"plan": plan})
+		return e.authorize(plan["plan_id"].(string))
+	}
+	up := func(e *engineRun) error {
+		if present {
+			e.emit("OK", "WORKLOAD_VERIFIED_NOOP", "All workload steps are verified.", "verify", nil)
+			return e.finish("success", 0, nil)
+		}
+		if !bound(e, []string{"reserve", "enroll", "provision"}, fmt.Sprintf("Bring cluster a up (generation %d).", generation+1)) {
+			return e.finish("stopped", 1, nil)
+		}
+		present, generation = true, generation+1
+		return e.finish("success", 0, nil)
+	}
+	down := func(e *engineRun) error {
+		if !present {
+			e.emit("OK", "WORKLOAD_ABSENT", "Nothing to remove.", "verify", nil)
+			return e.finish("success", 0, nil)
+		}
+		if !bound(e, []string{"reset", "retire-enrollments", "release-reservations"}, "Remove cluster a.") {
+			return e.finish("stopped", 1, nil)
+		}
+		present = false
+		return e.finish("success", 0, nil)
+	}
+	var launches, relays []string
+	start := fakeEngine(t, workspaceInfo(digest, "workload"), &launches, &relays, map[string]engineScript{"up": up, "destroy": down})
+	cwd, _ := os.Getwd()
+	t.Cleanup(func() { os.Chdir(cwd) })
+	steps := []struct {
+		command  string
+		inside   bool
+		asks     bool
+		wantGen  int
+		wantText string
+	}{
+		{"up", false, true, 1, "generation 1"},
+		{"up", true, false, 1, "All workload steps are verified."},
+		{"down", false, true, 1, "Remove cluster a."},
+		{"up", true, true, 2, "generation 2"},
+		{"up", false, false, 2, "All workload steps are verified."},
+		{"down", true, true, 2, "Remove cluster a."},
+	}
+	for i, s := range steps {
+		var answers []string
+		if s.asks {
+			answers = []string{"ok\n"}
+		}
+		term := &fakeTerminal{answers: answers}
+		term.install(t)
+		launches, relays = nil, nil
+		var out bytes.Buffer
+		args := []string{"--workspace", ws}
+		if s.inside {
+			os.Chdir(ws)
+			args = nil
+		} else {
+			os.Chdir(t.TempDir())
+		}
+		if got := canonicalProductArguments(append([]string{s.command}, args...)); got[0] != s.command || !routeByoh(got[1:]) {
+			t.Fatalf("step %d: %s not routed to BYOH: %v", i+1, s.command, got)
+		}
+		var err error
+		if s.command == "up" {
+			err = runByohUpWith(args, nil, &out, &out, start)
+		} else {
+			err = runByohSingleWith(s.command, args, nil, &out, &out, start)
+		}
+		prompts := len(term.prompts)
+		if err != nil || (s.asks && (prompts != 1 || strings.Join(relays, "") != "ok\n")) || (!s.asks && (prompts != 0 || len(relays) != 0)) ||
+			generation != s.wantGen || present != (s.command == "up") || !strings.Contains(out.String(), s.wantText) {
+			t.Fatalf("step %d (%s, inside=%v): err=%v prompts=%d relays=%q generation=%d present=%v\n%s",
+				i+1, s.command, s.inside, err, prompts, relays, generation, present, out.String())
+		}
+	}
+}
