@@ -209,3 +209,84 @@ func TestReleaseTransitionFailsClosed(t *testing.T) {
 		t.Fatalf("unknown target: %v %v\n%s", err, launches, out.String())
 	}
 }
+
+// F-11 (OKLab 1cbac2f): a workload follows its transitioned management with the
+// same ok release-transition. The bound release cannot vouch for it, so the
+// CLI starts the target engine directly, passes the one-time evidence locator,
+// takes the identity from the engine's result and confirms it under the new
+// binding. The repeat is the engine's verified no-op with the same arguments.
+func TestWorkloadReleaseTransitionUsesTheTargetEngineResult(t *testing.T) {
+	source, target, _ := twoV1Releases(t)
+	ws := boundWorkspace(t, source, "workload")
+	previous, _ := filepath.EvalSymlinks(t.TempDir())
+	var launches, relays []string
+	omitIdentity := false
+	start := func(l installerrelease.Launch, dir string, stdin io.Reader, stdout, stderr io.Writer) error {
+		rel := source
+		if strings.Contains(l.Args[2], strings.TrimPrefix(target, "sha256:")) {
+			rel = target
+		}
+		name := l.Args[3]
+		info := workspaceInfo(rel, "workload")
+		info["management_uid"] = transitionUID
+		inner := fakeEngine(t, info, &launches, &relays, map[string]engineScript{transitionTarget: func(e *engineRun) error {
+			if rel != target || strings.Join(e.args[2:], " ") != "ORIGINAL_RELEASE="+source+" REPROVISION_FROM="+previous {
+				t.Errorf("engine %s input %q", rel, e.args)
+			}
+			result := map[string]any{"workspace": info}
+			if omitIdentity {
+				result = nil
+			}
+			if now, _ := boundRelease(dir); now == target {
+				return e.finish("success", 0, result) // verified no-op
+			}
+			plan := frozenPlan(t)
+			plan["operation"] = transitionTarget
+			e.emit("INFO", lifecycle.CodePlan, "Review the workload release transition.", "plan", map[string]any{"plan": plan})
+			if !e.authorize(plan["plan_id"].(string)) {
+				return e.finish("stopped", 1, nil)
+			}
+			link := filepath.Join(dir, "Makefile")
+			os.Remove(link)
+			os.Symlink(filepath.Join(installedReleaseDir(target), "oklab", "Makefile"), link)
+			return e.finish("success", 0, result)
+		}})
+		l.Args = append([]string{l.Args[0], name}, l.Args[4:]...)
+		return inner(l, dir, stdin, stdout, stderr)
+	}
+	args := []string{"--from", source, "--to", target, "--workspace", ws, "--reprovision-from", previous}
+
+	term := &fakeTerminal{answers: []string{"ok\n"}}
+	term.install(t)
+	var out bytes.Buffer
+	if err := runByohTransitionWith(args, nil, &out, &out, start); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	if got, _ := boundRelease(ws); got != target || len(term.prompts) != 1 || strings.Join(relays, "") != "ok\n" ||
+		strings.Join(launches, ",") != "transition-release,workspace-info" {
+		t.Fatalf("bound=%s prompts=%d launches=%v\n%s", got, len(term.prompts), launches, out.String())
+	}
+
+	// Repeat with the same exact arguments: no plan, no question.
+	term2 := &fakeTerminal{}
+	term2.install(t)
+	launches, relays, out = nil, nil, bytes.Buffer{}
+	if err := runByohTransitionWith(args, nil, &out, &out, start); err != nil || len(term2.prompts) != 0 || len(relays) != 0 {
+		t.Fatalf("repeat: %v prompts=%d\n%s", err, len(term2.prompts), out.String())
+	}
+
+	// A result without the verified identity is not a success.
+	omitIdentity = true
+	out.Reset()
+	if err := runByohTransitionWith(args, nil, &out, &out, start); err == nil || !strings.Contains(out.String(), "no verified workspace identity") {
+		t.Fatalf("missing identity accepted: %v\n%s", err, out.String())
+	}
+
+	// The locator is refused for a management workspace before any engine runs.
+	_, _, mgmt := twoV1Releases(t)
+	launches = nil
+	if err := runByohTransitionWith([]string{"--from", source, "--to", target, "--workspace", mgmt, "--reprovision-from", previous},
+		nil, io.Discard, io.Discard, start); err == nil || len(launches) != 0 {
+		t.Fatalf("management with --reprovision-from: %v %v", err, launches)
+	}
+}

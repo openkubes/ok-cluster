@@ -153,17 +153,15 @@ The BYOH lifecycle commands use the renderer:
     `workspace-info` must report the same kind, target and management UID. Anything else is `[FAIL]` or `[STOP]`.
   - A repeated transition (workspace already bound to the target) runs the same engine path with the original digest.
     The engine verifies the no-op: no plan and no question.
-- **Workload reprovisioning (F-11).** After a completed coordinated destroy, the next generation of the same workload
-  comes from `ok up --workspace <ws> --release sha256:<successor> --reprovision-from <previous workload>`.
-  - `<previous workload>` locates the completed destroy: another workspace, or the same workspace for later
-    generations. The engine verifies that evidence; it is never authority.
-  - The CLI verifies the bound release and the successor (complete, `ok-lifecycle/v1`, unified workload up). It then
-    runs `reprovision-up ORIGINAL_RELEASE=<bound> REPROVISION_FROM=<previous>` of the successor, or
-    `up REPROVISION_FROM=<previous>` when the successor is the bound release.
-  - The engine shows one bound plan, including the retirement of the sealed previous generation, and accepts one
-    `ok`. The same command repeated is a verified no-op.
-  - No binding moves: afterwards the CLI checks the workspace binding and identity. Without `--reprovision-from`, an
-    explicit `--release` that differs from the binding still stops.
+  - **Workload workspaces (F-11).** A workload follows its management workspace, which must be transitioned first,
+    with the same command. The workspace YAML only selects the path.
+    - The bound release cannot vouch for a workload whose management already moved. The CLI therefore verifies both
+      releases and the binding, starts the target engine directly, and takes the identity from the engine's result.
+      It then confirms that identity with `workspace-info` under the new binding.
+    - If the last completed destroy of this workload lives in another workspace, `--reprovision-from /abs/<previous>`
+      passes it once as `REPROVISION_FROM` (an evidence locator, verified by the engine). Repeats and recovery use
+      the same arguments.
+    - Afterwards the regular `ok up` and `ok down` need no release or reprovisioning arguments.
 - **Status mapping.** `status`, `recover` and `down` map to OKLab's `status`/`lifecycle-status`, `recover` and
   `destroy` targets.
 - **`ok version`.** It prints version and revision, plus the build artifact (`-X main.artifact=…`). If the effective

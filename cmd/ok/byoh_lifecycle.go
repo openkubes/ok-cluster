@@ -31,9 +31,6 @@ const byohUsage = `usage: ok <command> [--workspace /abs/<workspace>] [--release
   ok init      --release sha256:<digest> --workspace /abs/ws [--management /abs/mgmt]
                                              non-interactive: prepare a workspace (make init)
   ok up        [--from <step>]               Day-0 sequence of the workspace
-  ok up        --release sha256:<successor> --reprovision-from /abs/previous-workload
-                                             workload: next generation after a completed destroy
-                                             (bindings unchanged; repeat = verified no-op)
   ok status                                  read-only status (make status / make lifecycle-status)
   ok recover                                 continue the recorded interrupted step (make recover)
   ok down                                    remove the workspace's installation (make destroy)
@@ -826,9 +823,6 @@ func runByohInitWith(args []string, stdin io.Reader, stdout, stderr io.Writer, s
 }
 
 func runByohUpWith(args []string, stdin io.Reader, stdout, stderr io.Writer, start byohStarter) error {
-	if hasReprovisionFrom(args) {
-		return runByohReprovisionWith(args, stdin, stdout, stderr, start)
-	}
 	f, err := parseByohFlags("ok up", args, stderr, false, true)
 	if err != nil {
 		return err
