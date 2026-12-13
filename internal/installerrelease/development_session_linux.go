@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -43,6 +45,17 @@ func DevelopmentSession(runtimeDir string, workspaces ...string) (string, error)
 	if err := decoder.Decode(&policy); err != nil || !json.Valid(raw) || policy.UID != os.Getuid() ||
 		!time.Now().Before(policy.ExpiresAt) {
 		return "", fmt.Errorf("development lab policy is invalid, expired or names a different account")
+	}
+	account, err := user.LookupId(strconv.Itoa(policy.UID))
+	if err != nil || os.Getenv("HOME") != account.HomeDir || checkDevelopmentPath(policy.Workspace, account.HomeDir) != nil {
+		return "", fmt.Errorf("development execution needs the dedicated lab account home")
+	}
+	for _, name := range []string{"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"} {
+		if path := os.Getenv(name); path != "" {
+			if err := checkDevelopmentPath(policy.Workspace, path); err != nil {
+				return "", err
+			}
+		}
 	}
 	if !strings.HasPrefix(policy.Network, "/run/netns/") || systemOwned(policy.Network) != nil {
 		return "", fmt.Errorf("development lab policy needs a system-owned network namespace")
