@@ -19,8 +19,8 @@
 # except the pinned downloads, and the production trust root is not touched.
 set -euo pipefail
 
-OKLAB_COMMIT=22b10f15c61b9ee7b1441d2f9ec3614a1c48e759
-OKLAB_TREE=772c465470b6f5caf705933c512dcb4ec18f2e9e
+OKLAB_COMMIT=3a750ba0eee4a11f5748d377f28fdcfc6496c669
+OKLAB_TREE=0237d67f542532fd1cd79ebea92b01621662e029
 export OKLAB_COMMIT OKLAB_TREE
 PBS_RELEASE=20241219
 PBS_PYTHON=3.12.8
