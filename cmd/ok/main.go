@@ -704,6 +704,9 @@ func dispatchContext(ctx context.Context, arguments []string, stdout, stderr io.
 	if len(arguments) >= 1 && arguments[0] == "up" && routeByoh(arguments[1:]) {
 		return runByohUp(arguments[1:], os.Stdin, stdout, stderr)
 	}
+	if len(arguments) >= 1 && arguments[0] == "logs" {
+		return runLogs(ctx, arguments[1:], stdout, stderr)
+	}
 	if len(arguments) >= 1 && arguments[0] == "release-transition" {
 		return runByohTransition(arguments[1:], os.Stdin, stdout, stderr)
 	}

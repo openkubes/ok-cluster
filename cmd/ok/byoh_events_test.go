@@ -241,11 +241,12 @@ func TestV1DownResolvesTheWorkspaceRendersThePlanAndRelaysTheOperatorInput(t *te
 	for _, want := range []string{
 		"[INFO] Workspace " + ws + " · workload a",
 		"[INFO] Review the workload teardown plan.",
-		"Plan sha256:0b481c9c3ce304627e0833184b7f564f2278c32a649134b0a816f9af0f025c47",
+		"Plan: down · workload example",
+		"Plan ID sha256:0b481c9c3ce3",
 		"reset-target-cluster", "! Kubernetes data on the selected workload will be removed.", "+ preserve-management",
 		"[INFO] Operator authorized the bound plan.",
-		"[WAIT] Waiting for verified host cleanup. · a",
-		"[WARN] Host cleanup is slower than usual. · a",
+		"[WAIT] [3/5] Waiting for verified host cleanup. · a",
+		"[WARN] [3/5] Host cleanup is slower than usual. · a",
 		"[OK] Workload teardown: Engine finished: success. · 1s",
 	} {
 		if !strings.Contains(got, want) {
@@ -274,7 +275,7 @@ func TestV1VerboseAndDebugLevels(t *testing.T) {
 		if !strings.Contains(got, "[INFO] Engine invocation started.") {
 			t.Fatalf("%s lacks INFO: %s", mode, got)
 		}
-		if (mode == "--debug") != strings.Contains(got, "[DEBUG] probe detail") {
+		if (mode == "--debug") != strings.Contains(got, "[DEBUG] [3/5] probe detail") {
 			t.Fatalf("%s DEBUG visibility wrong: %s", mode, got)
 		}
 	}

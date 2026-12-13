@@ -79,6 +79,7 @@ type Runtime struct {
 // Plan is the bound plan projection (details.plan, plan.json).
 type Plan struct {
 	SchemaVersion string  `json:"schema_version"`
+	Summary       string  `json:"summary,omitempty"` // CR-1, optional
 	Operation     string  `json:"operation"`
 	Workspace     string  `json:"workspace"`
 	Topology      string  `json:"topology"`
@@ -125,9 +126,15 @@ type WorkspaceInfo struct {
 
 // Binding is the administrator binding a successful authorize reports.
 type Binding struct {
-	Workload string `json:"workload"`
-	SHA256   string `json:"sha256"`
-	Day0Path string `json:"day0_path"`
+	Workload    string `json:"workload"`
+	SHA256      string `json:"sha256"`
+	Day0Path    string `json:"day0_path"`
+	Transferred bool   `json:"transferred,omitempty"` // CR-1: written by the engine inside the bound plan
+}
+
+// Kubeconfig is the path (never the content) of an exported kubeconfig.
+type Kubeconfig struct {
+	Path string `json:"path"`
 }
 
 // Result is the terminal result projection (details.result, result.json).
@@ -140,6 +147,9 @@ type Result struct {
 	EvidenceRef          string         `json:"evidence_ref"`
 	Workspace            *WorkspaceInfo `json:"workspace,omitempty"`
 	AdministratorBinding *Binding       `json:"administrator_binding,omitempty"`
+	Reason               string         `json:"reason,omitempty"`     // CR-1: operator-safe cause
+	Next                 string         `json:"next,omitempty"`       // CR-1: supported next step
+	Kubeconfig           *Kubeconfig    `json:"kubeconfig,omitempty"` // CR-1
 }
 
 // ImplementsV1 reports whether an installed release directory carries an
@@ -487,47 +497,52 @@ func sameResult(path string, details json.RawMessage) error {
 	return nil
 }
 
-// PlanLines renders a plan for the operator: everything that is bound,
-// nothing invented.
-func PlanLines(p Plan) []string {
-	short := func(d string) string {
-		if len(d) > 19 {
-			return d[:19] + "…"
-		}
-		return d
-	}
-	commit := p.Runtime.EngineCommit
-	if len(commit) > 12 {
-		commit = commit[:12]
-	}
-	lines := []string{
-		fmt.Sprintf("Plan %s", p.PlanID),
-		fmt.Sprintf("  operation   %s · %s %s · target %s", p.Operation, p.WorkspaceKind, p.Workspace, p.Target),
-		fmt.Sprintf("  role        %s", p.Role),
-		fmt.Sprintf("  release     %s (tree %s, engine %s)", p.Runtime.IndexDigest, short(p.Runtime.TreeDigest), commit),
-	}
-	if p.Scope.ManagementUID != "" || p.Scope.ClusterUID != "" || len(p.Scope.AssetIDs) > 0 {
-		lines = append(lines, fmt.Sprintf("  scope       management %s · namespace %s · cluster %s",
-			orDash(p.Scope.ManagementUID), orDash(p.Scope.NamespaceUID), orDash(p.Scope.ClusterUID)))
-		if len(p.Scope.AssetIDs) > 0 {
-			lines = append(lines, "  assets      "+strings.Join(p.Scope.AssetIDs, ", "))
-		}
+// PlanLines renders a plan for the operator: what will change, what stays
+// protected, what is required, who authorizes and until when. Digests are
+// added only when verbose.
+func PlanLines(p Plan, verbose bool) []string {
+	title := fmt.Sprintf("Plan: %s · %s %s", p.Operation, p.WorkspaceKind, p.Target)
+	lines := []string{title}
+	if p.Summary != "" {
+		lines = append(lines, "  "+p.Summary)
 	}
 	section := func(title, mark string, items []string) {
-		for i, item := range items {
-			head := ""
-			if i == 0 {
-				head = title
-			}
-			lines = append(lines, fmt.Sprintf("  %-11s %s %s", head, mark, item))
+		if len(items) == 0 {
+			return
+		}
+		lines = append(lines, "  "+title)
+		for _, item := range items {
+			lines = append(lines, fmt.Sprintf("    %s %s", mark, item))
 		}
 	}
-	section("changes", "-", p.Changes)
-	section("warnings", "!", p.Warnings)
-	section("protections", "+", p.Protections)
-	section("requires", "✓", p.Prerequisites)
-	lines = append(lines, fmt.Sprintf("  inputs      %s · state %s", short(p.InputsDigest), short(p.StateDigest)),
-		fmt.Sprintf("  expires     %s", p.ExpiresAt))
+	section("Will change:", "-", p.Changes)
+	section("Warnings:", "!", p.Warnings)
+	section("Stays protected:", "+", p.Protections)
+	section("Requires:", "✓", p.Prerequisites)
+	if len(p.Scope.AssetIDs) > 0 {
+		lines = append(lines, "  Hosts: "+strings.Join(p.Scope.AssetIDs, ", "))
+	}
+	lines = append(lines, fmt.Sprintf("  Authorized as %s · valid until %s", orDash(p.Role), orDash(p.ExpiresAt)))
+	if verbose {
+		short := func(d string) string {
+			if len(d) > 19 {
+				return d[:19] + "…"
+			}
+			return d
+		}
+		lines = append(lines,
+			"  plan      "+p.PlanID,
+			fmt.Sprintf("  release   %s (tree %s, engine %s)", p.Runtime.IndexDigest, short(p.Runtime.TreeDigest), p.Runtime.EngineCommit),
+			fmt.Sprintf("  scope     management %s · namespace %s · cluster %s", orDash(p.Scope.ManagementUID),
+				orDash(p.Scope.NamespaceUID), orDash(p.Scope.ClusterUID)),
+			fmt.Sprintf("  inputs    %s · state %s", short(p.InputsDigest), short(p.StateDigest)))
+	} else if p.PlanID != "" {
+		id := p.PlanID
+		if len(id) > 19 {
+			id = id[:19] + "…"
+		}
+		lines = append(lines, "  Plan ID "+id+" (details: --verbose)")
+	}
 	return lines
 }
 

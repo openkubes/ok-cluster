@@ -138,7 +138,7 @@ func TestReleaseTransitionPlansOnceRebindsAndRepeatsAsNoop(t *testing.T) {
 	}
 	if got, _ := boundRelease(ws); got != target || strings.Join(relays, "") != "ok\n" ||
 		strings.Join(launches, ",") != "workspace-info,transition-release,workspace-info" ||
-		!strings.Contains(out.String(), "Plan sha256:0b481c9c") || !strings.Contains(out.String(), "[OK] Workspace bound to "+target) {
+		!strings.Contains(out.String(), "Plan ID sha256:0b481c9c") || !strings.Contains(out.String(), "[OK] Workspace bound to "+target) {
 		t.Fatalf("bound=%s relays=%q launches=%v\n%s", got, relays, launches, out.String())
 	}
 	// Repeat: verified no-op, no question, binding unchanged.
@@ -148,7 +148,7 @@ func TestReleaseTransitionPlansOnceRebindsAndRepeatsAsNoop(t *testing.T) {
 	if err := runByohTransitionWith([]string{"--from", source, "--to", target, "--workspace", ws}, nil, &out, &out, start); err != nil {
 		t.Fatalf("repeat: %v\n%s", err, out.String())
 	}
-	if len(term2.prompts) != 0 || len(relays) != 0 || strings.Contains(out.String(), "Plan sha256") {
+	if len(term2.prompts) != 0 || len(relays) != 0 || strings.Contains(out.String(), "Plan ID sha256") {
 		t.Fatalf("repeat asked: %q %q\n%s", term2.prompts, relays, out.String())
 	}
 }

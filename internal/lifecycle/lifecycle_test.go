@@ -122,7 +122,17 @@ func TestFrozenFixturePlanAndProjections(t *testing.T) {
 		len(plan.Changes) != 5 || plan.Scope.ClusterUID == "" {
 		t.Fatalf("plan %+v", plan)
 	}
-	text := strings.Join(PlanLines(plan), "\n")
+	short := strings.Join(PlanLines(plan, false), "\n")
+	for _, want := range []string{"Plan: down · workload example", "Will change:", "- reset-target-cluster", "Stays protected:",
+		"Requires:", "Authorized as workload-operator · valid until 2026-12-12T14:45:00Z", "Plan ID sha256:0b481c9c3ce3"} {
+		if !strings.Contains(short, want) {
+			t.Fatalf("default plan lacks %q:\n%s", want, short)
+		}
+	}
+	if strings.Contains(short, plan.Runtime.IndexDigest) {
+		t.Fatalf("default plan shows digests:\n%s", short)
+	}
+	text := strings.Join(PlanLines(plan, true), "\n")
 	for _, want := range []string{plan.PlanID, "workload-operator", "reset-target-cluster", "! Kubernetes data", "+ preserve-management",
 		"verified-backup-receipt", "example-control-plane", "2026-12-12T14:45:00Z", plan.Runtime.IndexDigest} {
 		if !strings.Contains(text, want) {

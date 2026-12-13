@@ -64,6 +64,18 @@ observed only through its event stream (`internal/lifecycle`):
 - A repeated `ok up` over completed steps is a verified no-op: no question, no authorization, one run per step and
   `[OK]` (live-qualified in Run 5, R4/L3b).
 
+**Operator experience (CR-1).** The engine fields below are optional and additive; without them, behaviour stays as it is.
+- The plan is shown grouped: summary, what will change, warnings, what stays protected, what is required, role, and
+  validity. Digests appear with `--verbose`.
+- Events of the authorized sub-steps (`step` equal to a `plan.changes` entry) show as `[i/n] <message>`.
+- A STOP or FAIL shows the engine's `reason` and `next` next to the run and evidence paths.
+- `ok kubeconfig` prints `Kubeconfig: <path>` and `export KUBECONFIG=<path>` when the engine reports the path. It never
+  prints the file content.
+- If the engine reports the administrator binding as `transferred` inside its authorized plan, the CLI only reads it
+  back and asks no second question.
+- `ok logs [--follow] [--lines N]` shows the newest private technical log, read-only. `--follow` keeps printing until
+  Ctrl-C.
+
 Older verified releases keep their legacy behavior: OKLab writes plans and confirmations to the terminal, and the CLI
 reports milestones around them. In JSON mode that output goes to stderr.
 

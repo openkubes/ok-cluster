@@ -376,6 +376,13 @@ func (r *byohRun) engine(launch installerrelease.Launch, dir, name, label string
 			}
 			r.ui.Emit(cliux.Event{Status: cliux.OK, Step: name, Message: msg + suffix("", elapsed),
 				Fields: map[string]string{"run": run.ID, "evidence": run.ResultPath(), "target": "make " + name}})
+			if k := v.Result.Kubeconfig; k != nil && filepath.IsAbs(k.Path) {
+				r.ui.Info("Kubeconfig: "+k.Path, nil)
+				r.ui.Text("  export KUBECONFIG=" + shellQuote(k.Path))
+			}
+			if v.Result.Next != "" {
+				r.ui.Info("Next: "+v.Result.Next, nil)
+			}
 		}
 		return v.Result, nil
 	}
@@ -389,6 +396,12 @@ func (r *byohRun) engine(launch installerrelease.Launch, dir, name, label string
 	msg := label + " " + what
 	if v.Reason != "" && v.Reason != "interrupted" {
 		msg += ": " + v.Reason
+	}
+	if v.Result != nil && v.Result.Reason != "" && v.Result.Reason != v.Reason {
+		msg += "\n       reason: " + v.Result.Reason
+	}
+	if v.Result != nil && v.Result.Next != "" {
+		msg += "\n       next: " + v.Result.Next
 	}
 	msg += "\n       run: " + run.Dir
 	if _, err := os.Lstat(run.ResultPath()); err == nil {
@@ -417,6 +430,17 @@ type eventView struct {
 	mu        sync.Mutex
 	stdin     *os.File
 	prompting bool
+	steps     []string // the authorized sub-steps of the last plan (CR-1 progress)
+}
+
+// progress is "[i/n] " for an authorized sub-step of the current plan.
+func (h *eventView) progress(step string) string {
+	for i, s := range h.steps {
+		if s == step {
+			return fmt.Sprintf("[%d/%d] ", i+1, len(h.steps))
+		}
+	}
+	return ""
 }
 
 func (h *eventView) closeStdin() {
@@ -441,9 +465,12 @@ func (h *eventView) handle(e lifecycle.Event) {
 	switch e.Code {
 	case lifecycle.CodePlan:
 		plan, err := lifecycle.PlanOf(e)
+		if err == nil {
+			h.steps = plan.Changes
+		}
 		if err == nil && !r.ui.JSON() {
 			r.ui.Emit(cliux.Event{Status: cliux.Info, Step: e.Step, Message: e.Message})
-			r.ui.Text(lifecycle.PlanLines(plan)...)
+			r.ui.Text(lifecycle.PlanLines(plan, r.ui.Verbose())...)
 		}
 		return
 	case lifecycle.CodeAuthRequired:
@@ -472,7 +499,7 @@ func (h *eventView) handle(e lifecycle.Event) {
 	} else {
 		d = time.Since(h.started)
 	}
-	msg := e.Message + suffix(e.Target, d)
+	msg := h.progress(e.Step) + e.Message + suffix(e.Target, d)
 	if status == cliux.Wait {
 		r.ui.Spin(e.Step, msg)
 		return
@@ -530,6 +557,14 @@ func (h *eventView) abandonPrompt() bool {
 	open := h.prompting
 	h.prompting = false
 	return open
+}
+
+// shellQuote quotes a path for a copyable shell line when it needs quoting.
+func shellQuote(p string) string {
+	if regexp.MustCompile(`^[A-Za-z0-9_./-]+$`).MatchString(p) {
+		return p
+	}
+	return "'" + strings.ReplaceAll(p, "'", `'\''`) + "'"
 }
 
 // describe names an OKLab target for the operator; the Make target itself

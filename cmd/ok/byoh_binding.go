@@ -62,6 +62,18 @@ func (r *byohRun) transferBinding(workload string, b lifecycle.Binding) error {
 		r.ui.Warn(path+" is not a regular file; not transferred. "+manual, nil)
 		return nil
 	}
+	if b.Transferred { // CR-1: written by the engine inside the authorized plan; only read it back
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return r.stop(err)
+		}
+		if _, previous, err := setAdministratorDigest(data, digest); err != nil || previous != digest {
+			return r.stop(fmt.Errorf("the engine reported the administrator binding as transferred, but %s does not carry %s", path, digest))
+		}
+		r.ui.Emit(cliux.Event{Status: cliux.OK, Step: "binding", Message: "Administrator binding is in " + path + " (read back)"})
+		r.ui.Info("Next, the workload operator: ok up --workspace "+workload, nil)
+		return nil
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return r.stop(err)
