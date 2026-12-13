@@ -18,7 +18,7 @@ import (
 
 // twoV1Releases installs two signed, complete ok-lifecycle/v1 releases (one key,
 // one cache) and returns their digests and a management workspace bound to the first.
-func twoV1Releases(t *testing.T) (source, target, ws string) {
+func twoV1Releases(t *testing.T, targetExtra ...string) (source, target, ws string) {
 	t.Helper()
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	state, _ := filepath.EvalSymlinks(t.TempDir())
@@ -54,6 +54,11 @@ func twoV1Releases(t *testing.T) (source, target, ws string) {
 				mode = 0o755
 			}
 			os.WriteFile(full, []byte(content), mode)
+		}
+		for _, path := range targetExtra {
+			if label == "target" {
+				os.WriteFile(filepath.Join(tree, path), []byte("# test\n"), 0o644)
+			}
 		}
 		layout := filepath.Join(t.TempDir(), "layout")
 		digest, err := installerrelease.PackLayout(installerrelease.PackInput{Repository: "example.test/ok-installer",
