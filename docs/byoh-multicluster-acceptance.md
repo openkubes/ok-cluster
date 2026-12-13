@@ -46,10 +46,11 @@ it. Use fresh workspaces and the same verified release digest throughout.
    identities, network checks, expected infrastructure state and the clean host readbacks before the first Kubernetes
    change. Check for Kubernetes, BYOH agents, audit observers, lifecycle files and listeners. Retain the reference for
    the final comparison.
-2. Verify the signed candidate and initialize the workspaces. Run management `ok up`, then repeat it and require a
-   verified no-op with zero confirmations.
-3. Use the documented management host preparation, commissioning and workload authorization commands. Install and
-   verify protection for workload A, then install and verify protection for workload B.
+2. Verify the signed candidate and initialize the management workspace. Run management `ok up`, then repeat it and
+   require a verified no-op with zero confirmations.
+3. Prepare the hosts and commission management. Initialize each workload against the completed management workspace,
+   configure its intent and authorize it. Install and verify protection for workload A, then install and verify
+   protection for workload B.
 4. Repeat `ok up` for A and B. Require verified no-ops, zero confirmations and unchanged workspace identities.
 5. Begin the regular `ok down` of A. Interrupt it with Ctrl-C after the engine records that the Cluster delete has
    been submitted. Record the exit status, target UID, claim and checkpoint. Repeat `ok down` from the same workspace
