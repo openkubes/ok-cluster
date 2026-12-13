@@ -30,7 +30,7 @@ const byohUsage = `usage: ok <command> [--workspace /abs/<workspace>] [--release
   ok init                                    interactive workspace wizard (terminal)
   ok init      --release sha256:<digest> --workspace /abs/ws [--management /abs/mgmt]
                                              non-interactive: prepare a workspace (make init)
-  ok up        [--from <step>]               Day-0 sequence of the workspace
+  ok up                                      Day-0 sequence of the workspace
   ok status                                  read-only status (make status / make lifecycle-status)
   ok recover                                 continue the recorded interrupted step (make recover)
   ok down                                    remove the workspace's installation (make destroy)
@@ -122,11 +122,11 @@ func startByohLaunch(launch installerrelease.Launch, dir string, stdin io.Reader
 }
 
 type byohFlags struct {
-	topology, release, workspace, management, from, workload string
-	verbose, debug, json                                     bool
+	topology, release, workspace, management, workload string
+	verbose, debug, json                               bool
 }
 
-func parseByohFlags(name string, args []string, stderr io.Writer, withManagement, withFrom bool, withWorkload ...bool) (byohFlags, error) {
+func parseByohFlags(name string, args []string, stderr io.Writer, withManagement bool, withWorkload ...bool) (byohFlags, error) {
 	var f byohFlags
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -138,9 +138,6 @@ func parseByohFlags(name string, args []string, stderr io.Writer, withManagement
 	flags.BoolVar(&f.json, "json", false, "NDJSON events only on stdout (ok-lifecycle/v1 and ok-cli-event/v1)")
 	if withManagement {
 		flags.StringVar(&f.management, "management", "", "absolute management workspace (workload init)")
-	}
-	if withFrom {
-		flags.StringVar(&f.from, "from", "", "continue the Day-0 sequence at this step")
 	}
 	if len(withWorkload) > 0 && withWorkload[0] {
 		flags.StringVar(&f.workload, "workload", "", "absolute workload workspace to authorize")
@@ -765,20 +762,23 @@ func readWorkspaceKind(workspace string) (string, error) {
 	return string(match[1]), nil
 }
 
+// byohLaunch starts every BYOH engine run of the real dispatch; tests replace it.
+var byohLaunch byohStarter = startByohLaunch
+
 func runByohInit(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
-	return runByohInitWith(args, stdin, stdout, stderr, startByohLaunch)
+	return runByohInitWith(args, stdin, stdout, stderr, byohLaunch)
 }
 
 func runByohUp(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
-	return runByohUpWith(args, stdin, stdout, stderr, startByohLaunch)
+	return runByohUpWith(args, stdin, stdout, stderr, byohLaunch)
 }
 
 func runByohSingle(command string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
-	return runByohSingleWith(command, args, stdin, stdout, stderr, startByohLaunch)
+	return runByohSingleWith(command, args, stdin, stdout, stderr, byohLaunch)
 }
 
 func runByohInitWith(args []string, stdin io.Reader, stdout, stderr io.Writer, start byohStarter) error {
-	f, err := parseByohFlags("ok init", args, stderr, true, false)
+	f, err := parseByohFlags("ok init", args, stderr, true)
 	if err != nil {
 		return err
 	}
@@ -823,7 +823,7 @@ func runByohInitWith(args []string, stdin io.Reader, stdout, stderr io.Writer, s
 }
 
 func runByohUpWith(args []string, stdin io.Reader, stdout, stderr io.Writer, start byohStarter) error {
-	f, err := parseByohFlags("ok up", args, stderr, false, true)
+	f, err := parseByohFlags("ok up", args, stderr, false)
 	if err != nil {
 		return err
 	}
@@ -837,19 +837,12 @@ func runByohUpWith(args []string, stdin io.Reader, stdout, stderr io.Writer, sta
 		return err
 	}
 	steps := byohDay0[kind]
-	// A release with the unified workload up (OKLab 873976a) plans, authorizes
-	// and runs the whole pending sequence as one bound plan: one invocation, one
-	// question at most, a verified no-op without any. --from keeps the
-	// individual targets for explicit recovery.
-	if kind == "workload" && f.from == "" && lifecycle.UnifiedWorkloadUp(installedReleaseDir(f.release)) {
+	// A release with the unified workload up plans, authorizes and runs the
+	// whole pending sequence as one bound plan: one invocation, one question at
+	// most, a verified no-op without any. The engine decides what is pending,
+	// including the continuation of an interrupted provisioning.
+	if kind == "workload" && lifecycle.UnifiedWorkloadUp(installedReleaseDir(f.release)) {
 		steps = []string{"up"}
-	}
-	if f.from != "" {
-		i := indexOf(steps, f.from)
-		if i < 0 {
-			return run.stop(fmt.Errorf("--from %q is not a %s Day-0 step (%s)", f.from, kind, strings.Join(steps, ", ")))
-		}
-		steps = steps[i:]
 	}
 	for _, step := range steps {
 		launch, err := run.prepare([]string{"--no-print-directory", step})
@@ -863,11 +856,7 @@ func runByohUpWith(args []string, stdin io.Reader, stdout, stderr io.Writer, sta
 			return run.stop(fmt.Errorf("release %s changed during verification", f.release))
 		}
 		if _, err := run.step(launch, f.workspace, step, describe(kind, step)); err != nil {
-			if step == "up" {
-				run.ui.Info("Repeat with: ok up --workspace "+f.workspace+" (the engine resumes the pending steps)", nil)
-			} else {
-				run.ui.Info("Continue with: ok up --workspace "+f.workspace+" --from "+step, nil)
-			}
+			run.ui.Info("Repeat with: ok up --workspace "+f.workspace+" (completed steps are verified, not repeated)", nil)
 			return err
 		}
 	}
@@ -882,7 +871,7 @@ func runByohSingleWith(command string, args []string, stdin io.Reader, stdout, s
 		return fmt.Errorf("unknown BYOH command %q", command)
 	}
 	name := "ok " + strings.Replace(command, "hosts-", "hosts ", 1)
-	f, err := parseByohFlags(name, args, stderr, false, false, command == "authorize")
+	f, err := parseByohFlags(name, args, stderr, false, command == "authorize")
 	if err != nil {
 		return err
 	}

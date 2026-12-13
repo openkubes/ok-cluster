@@ -670,11 +670,10 @@ func TestUnifiedWorkloadUp(t *testing.T) {
 		len(term2.prompts) != 0 || len(relays) != 0 || strings.Contains(out.String(), "Plan:") {
 		t.Fatalf("repeat: %v prompts=%d\n%s", err, len(term2.prompts), out.String())
 	}
-	// --from keeps the individual targets.
+	// No individual step selection: --from is refused before any engine runs.
 	launches = nil
-	runByohUpWith([]string{"--workspace", ws, "--from", "protect"}, nil, &out, &out, start)
-	if strings.Join(launches, ",") != "workspace-info,protect" {
-		t.Fatalf("--from: %v", launches)
+	if err := runByohUpWith([]string{"--workspace", ws, "--from", "protect"}, nil, io.Discard, io.Discard, start); err == nil || len(launches) != 0 {
+		t.Fatalf("--from: %v %v", err, launches)
 	}
 	// Denied: STOP, nothing further.
 	done = false
@@ -699,7 +698,7 @@ func TestExplicitWorkspaceAndCurrentDirectoryRouteAlike(t *testing.T) {
 		t.Helper()
 		for _, args := range [][]string{
 			append([]string{"up"}, extra...),
-			append([]string{"up", "--from", "provision"}, extra...),
+			append([]string{"up", "--json"}, extra...),
 			append([]string{"up", "--verbose"}, extra...),
 		} {
 			if len(args) == 1 {
@@ -745,7 +744,7 @@ func TestExplicitWorkspaceAndCurrentDirectoryRouteAlike(t *testing.T) {
 	if got := canonicalProductArguments([]string{"up", "-f", "c.yaml", "--dry-run"}); got[0] != "cluster" {
 		t.Fatalf("legacy runner route changed: %v", got)
 	}
-	if got := canonicalProductArguments([]string{"up", "--workspace", workspace(t, "workload"), "--from", "provision"}); got[0] != "cluster" {
+	if got := canonicalProductArguments([]string{"up", "--workspace", workspace(t, "workload"), "--verbose"}); got[0] != "cluster" {
 		t.Fatalf("unbound workspace must not route to BYOH: %v", got)
 	}
 }

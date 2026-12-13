@@ -23,7 +23,7 @@ Common arguments: `--topology byoh --release sha256:<release> --workspace <dir>`
 | 9 | Kubeconfig | `ok kubeconfig …` (each workload) | `kubeconfig` |
 | 10 | Network verification | `ok verify …` (alias `ok network-check`; each workload) | `network-check` |
 | 11 | Status | `ok status …` (mgmt and workloads) | `status`, `lifecycle-status` |
-| 12 | Recovery after an interruption | `ok recover …`, or `ok up … --from <step>` | `recover` |
+| 12 | Recovery after an interruption | `ok recover …`, or repeat `ok up …` (continues from the first open step) | `recover` |
 | 13 | Selective destroy | `ok down … --workspace /abs/cluster-a`; then `ok status … --workspace /abs/cluster-b` shows the sibling intact | `destroy`: reset, hard clean, enrollment retirement, release of reservations |
 | 14 | Hard cleanup without destroy | `ok reset …` (workload) | `reset`: native reset, hard clean, clean-host verification |
 | 15 | Management teardown | `ok down … --workspace /abs/mgmt`, after all workloads are gone | `destroy`: refuses while any workload, enrollment or reservation remains |

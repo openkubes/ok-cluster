@@ -104,7 +104,7 @@ OKLab's Day-0 targets in the workspace, in order:
 
 Each step starts only through `ok installer run`'s launcher: the release is re-verified, the handoff is passed, and the
 runtime must be complete. Each step shows OKLab's plan and asks for OKLab's typed confirmation. After a stop, the CLI
-prints `--from <step>`, and OKLab's own `make recover` hint still applies. Paths must be absolute, clean and free of Make
+prints `Repeat with: ok up --workspace …`, and OKLab's own `make recover` hint still applies. Paths must be absolute, clean and free of Make
 or shell metacharacters. Workspaces inside the release are refused. Same-Plane `ok up` is unchanged.
 
 ## Operator tool inventory (OKLab `8364b39`)

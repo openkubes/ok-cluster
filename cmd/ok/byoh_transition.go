@@ -19,18 +19,17 @@ import (
 const transitionTarget = "transition-release" // OKLab 0596ecc engine entry
 
 func runByohTransition(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
-	return runByohTransitionWith(args, stdin, stdout, stderr, startByohLaunch)
+	return runByohTransitionWith(args, stdin, stdout, stderr, byohLaunch)
 }
 
 func runByohTransitionWith(args []string, stdin io.Reader, stdout, stderr io.Writer, start byohStarter) error {
 	const name = "ok release-transition"
 	var f byohFlags
-	var from, to, previous string
+	var from, to string
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	flags.StringVar(&from, "from", "", "original release sha256:<64 hex> (kept for every repeat)")
 	flags.StringVar(&to, "to", "", "target release sha256:<64 hex>")
-	flags.StringVar(&previous, "reprovision-from", "", "workload only, once: absolute workspace of the last completed destroy")
 	flags.StringVar(&f.workspace, "workspace", "", "absolute workspace directory (default: current directory)")
 	flags.BoolVar(&f.verbose, "verbose", false, "add INFO events and technical details")
 	flags.BoolVar(&f.debug, "debug", false, "add DEBUG events and technical log excerpts")
@@ -38,12 +37,10 @@ func runByohTransitionWith(args []string, stdin io.Reader, stdout, stderr io.Wri
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	usage := errors.New("usage: ok release-transition --from sha256:<original> --to sha256:<target> [--workspace /abs/ws] [--reprovision-from /abs/previous-workload] [--verbose|--debug|--json]")
-	if flags.NArg() != 0 || !releaseDigest.MatchString(from) || !releaseDigest.MatchString(to) || from == to ||
-		(previous != "" && (!byohPath.MatchString(previous) || filepath.Clean(previous) != previous)) {
-		return usage
+	if flags.NArg() != 0 || !releaseDigest.MatchString(from) || !releaseDigest.MatchString(to) || from == to {
+		return errors.New("usage: ok release-transition --from sha256:<original> --to sha256:<target> [--workspace /abs/ws] [--verbose|--debug|--json]")
 	}
-	parsed, err := parseByohFlags(name, workspaceArgs(f.workspace), stderr, false, false)
+	parsed, err := parseByohFlags(name, workspaceArgs(f.workspace), stderr, false)
 	if err != nil {
 		return err
 	}
@@ -61,28 +58,23 @@ func runByohTransitionWith(args []string, stdin io.Reader, stdout, stderr io.Wri
 	if err != nil || (bound != from && bound != to) {
 		return run.stop(fmt.Errorf("%s is bound to %q, neither --from %s nor --to %s", f.workspace, bound, from, to))
 	}
-	// The workspace's own YAML only selects the path; the engine verifies everything.
+	// v1.1.0: management workspaces only. Workload release transitions are
+	// qualified separately; the workspace YAML only selects this refusal.
 	kind, err := readWorkspaceKind(f.workspace)
 	if err != nil {
 		return run.stop(err)
 	}
-	if previous != "" && kind != "workload" {
-		return run.stop(errors.New("--reprovision-from applies to a workload workspace only"))
+	if kind != "management" {
+		return run.stop(errors.New("ok release-transition applies to a management workspace in this release"))
 	}
 	run.release = from
 	if _, err := run.prepare(nil); err != nil { // the original stays authentic and installed
 		return err
 	}
 	f.release, f.topology = bound, "byoh"
-	// Management: the identity under the bound release is the reference. A
-	// workload follows its already transitioned management, so the bound
-	// release's workspace-info cannot vouch for it; the target engine's own
-	// result carries the verified identity instead.
-	var before *lifecycle.WorkspaceInfo
-	if kind == "management" {
-		if before, err = run.workspaceIdentity(&f); err != nil {
-			return err
-		}
+	before, err := run.workspaceIdentity(&f)
+	if err != nil {
+		return err
 	}
 
 	// Target: verified, complete and an ok-lifecycle/v1 engine.
@@ -99,18 +91,8 @@ func runByohTransitionWith(args []string, stdin io.Reader, stdout, stderr io.Wri
 	}
 	launch.Args = []string{"--no-print-directory", "-f", filepath.Join(launch.Dir, "oklab", "Makefile"),
 		transitionTarget, "ORIGINAL_RELEASE=" + from}
-	if previous != "" {
-		launch.Args = append(launch.Args, "REPROVISION_FROM="+previous)
-	}
-	res, err := run.engine(launch, f.workspace, transitionTarget, "Release transition", false)
-	if err != nil {
+	if _, err := run.engine(launch, f.workspace, transitionTarget, "Release transition", false); err != nil {
 		return err
-	}
-	if before == nil {
-		if res == nil || res.Workspace == nil {
-			return run.stop(errors.New("the workload transition reported no verified workspace identity"))
-		}
-		before = res.Workspace
 	}
 
 	// Result: the binding names the target, and the target's engine reports
@@ -123,8 +105,8 @@ func runByohTransitionWith(args []string, stdin io.Reader, stdout, stderr io.Wri
 	if err != nil {
 		return err
 	}
-	if after.Kind != kind || after.Kind != before.Kind || after.Topology != before.Topology || after.Target != before.Target ||
-		after.ManagementUID != before.ManagementUID || (kind == "workload" && before.Runtime.IndexDigest != to) {
+	if after.Kind != before.Kind || after.Topology != before.Topology || after.Target != before.Target ||
+		after.ManagementUID != before.ManagementUID {
 		return run.stop(fmt.Errorf("workspace identity changed across the transition (%s %s %s -> %s %s %s)",
 			before.Kind, before.Target, before.ManagementUID, after.Kind, after.Target, after.ManagementUID))
 	}

@@ -66,8 +66,9 @@ observed only through its event stream (`internal/lifecycle`):
 
 **Unified workload up.** For a release that provides it (OKLab `873976a`, `lib/workload_up.py`), `ok up` in a
 workload workspace runs one `make up`. The engine lists only the pending steps in one bound plan, asks for one `ok`,
-reports `[i/n]` progress per step, and verifies completed steps without asking. `--from <step>` keeps the individual
-targets for explicit recovery. The management path and older releases keep the step sequence.
+reports `[i/n]` progress per step, and verifies completed steps without asking. After an interruption the same `ok up`
+continues from the first open step; the engine decides. There is no step selection (`--from` was removed in v1.1.0).
+The management path and older releases keep the step sequence.
 
 **Operator experience (CR-1).** The engine fields below are optional and additive; without them, behaviour stays as it is.
 - The plan is shown grouped: summary, what will change, warnings, what stays protected, what is required, role, and
@@ -99,8 +100,8 @@ Existing receipts and evidence reports of OKLab and the CLI are unchanged.
 - `[STOP]`: a gate refused, which means either OKLab's `STOP:` line or a CLI refusal before anything started.
   Interrupted operations (Ctrl-C, SIGTERM) are also `[STOP] … was interrupted; nothing further was started`.
 - No outcome is reported twice. Exit codes stay as before (`2` for errors).
-- `ok up` prints the `--from <step>` continuation. OKLab's own recovery (`ok recover`, that is, `make recover`) is
-  unchanged.
+- After a stop, `ok up` prints `Repeat with: ok up --workspace …`; completed steps are verified, not repeated.
+  OKLab's own recovery (`ok recover`, that is, `make recover`) is unchanged.
 
 ## Confirmations
 
@@ -141,8 +142,9 @@ The BYOH lifecycle commands use the renderer:
   digest. After a separate `ok` at the terminal, it writes `administrator.sha256` into the workload's `day0.yaml`; no
   other line changes. Without confirmation, it prints the manual step. The workload operator still runs `ok up`
   under their own role.
-- **Protected Release Transition.** `ok release-transition --from sha256:<original> --to sha256:<target>` moves a workspace to another signed
-  release. No component is reinstalled.
+- **Protected Release Transition.** `ok release-transition --from sha256:<original> --to sha256:<target>` moves a
+  management workspace to another signed release. No component is reinstalled. In v1.1.0 a workload workspace is
+  refused before any engine runs; workload release transitions are qualified separately.
   - The CLI first verifies both releases (installer signature and tree; the target must be complete and implement
     `ok-lifecycle/v1`).
   - It records the workspace identity under the source release (`workspace-info`). It then runs the target release's
@@ -153,15 +155,6 @@ The BYOH lifecycle commands use the renderer:
     `workspace-info` must report the same kind, target and management UID. Anything else is `[FAIL]` or `[STOP]`.
   - A repeated transition (workspace already bound to the target) runs the same engine path with the original digest.
     The engine verifies the no-op: no plan and no question.
-  - **Workload workspaces (F-11).** A workload follows its management workspace, which must be transitioned first,
-    with the same command. The workspace YAML only selects the path.
-    - The bound release cannot vouch for a workload whose management already moved. The CLI therefore verifies both
-      releases and the binding, starts the target engine directly, and takes the identity from the engine's result.
-      It then confirms that identity with `workspace-info` under the new binding.
-    - If the last completed destroy of this workload lives in another workspace, `--reprovision-from /abs/<previous>`
-      passes it once as `REPROVISION_FROM` (an evidence locator, verified by the engine). Repeats and recovery use
-      the same arguments.
-    - Afterwards the regular `ok up` and `ok down` need no release or reprovisioning arguments.
 - **Status mapping.** `status`, `recover` and `down` map to OKLab's `status`/`lifecycle-status`, `recover` and
   `destroy` targets.
 - **`ok version`.** It prints version and revision, plus the build artifact (`-X main.artifact=…`). If the effective

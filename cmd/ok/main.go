@@ -715,7 +715,7 @@ func dispatchContext(ctx context.Context, arguments []string, stdout, stderr io.
 	}
 	if len(arguments) >= 1 && arguments[0] == "init" {
 		if len(arguments) == 1 && isTerminalReader(os.Stdin) {
-			return runByohWizard(ctx, os.Stdin, stdout, stderr, startByohLaunch)
+			return runByohWizard(ctx, os.Stdin, stdout, stderr, byohLaunch)
 		}
 		if !isByohTopology(arguments[1:]) && !hasFlag(arguments[1:], "--release") {
 			return errors.New(byohUsage + "\n\nFor local configuration use ok config init.")

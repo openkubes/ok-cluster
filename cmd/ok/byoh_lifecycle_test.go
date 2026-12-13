@@ -173,9 +173,14 @@ func TestByohUpRunsTheWorkloadDay0SequenceInTheWorkspace(t *testing.T) {
 	}
 
 	launches = nil
-	err := runByohUpWith([]string{"--topology", "byoh", "--release", digest, "--workspace", ws, "--from", "enroll"}, nil, &out, &out, recorder(&launches, "provision"))
-	if err == nil || !strings.Contains(out.String(), "--from provision") || len(launches) != 2 {
-		t.Fatalf("stop and resume hint: %v %d %q", err, len(launches), out.String())
+	out.Reset()
+	err := runByohUpWith([]string{"--topology", "byoh", "--release", digest, "--workspace", ws}, nil, &out, &out, recorder(&launches, "provision"))
+	if err == nil || !strings.Contains(out.String(), "Repeat with: ok up --workspace "+ws) || len(launches) != 4 {
+		t.Fatalf("stop and repeat hint: %v %d %q", err, len(launches), out.String())
+	}
+	// v1.1.0: no step selection; the engine decides what is pending.
+	if err := runByohUpWith([]string{"--workspace", ws, "--from", "enroll"}, nil, io.Discard, io.Discard, recorder(&launches, "")); err == nil {
+		t.Fatal("--from was accepted")
 	}
 
 	mgmt := workspace(t, "management")
@@ -282,7 +287,7 @@ func TestByohOutputModesAndGates(t *testing.T) {
 		io.WriteString(stdout, "OKLab plan for "+l.Args[len(l.Args)-1]+"\n")
 		return nil
 	}
-	if err := runByohUpWith([]string{"--topology", "byoh", "--release", digest, "--workspace", ws, "--from", "protect"}, nil, &out, &out, engine); err != nil {
+	if err := runByohUpWith([]string{"--topology", "byoh", "--release", digest, "--workspace", ws}, nil, &out, &out, engine); err != nil {
 		t.Fatal(err)
 	}
 	got := out.String()
@@ -297,7 +302,7 @@ func TestByohOutputModesAndGates(t *testing.T) {
 
 	// Verbose adds the technical details.
 	out.Reset()
-	if err := runByohUpWith([]string{"--topology", "byoh", "--release", digest, "--workspace", ws, "--from", "protect", "--verbose"}, nil, &out, &out, engine); err != nil {
+	if err := runByohUpWith([]string{"--topology", "byoh", "--release", digest, "--workspace", ws, "--verbose"}, nil, &out, &out, engine); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "tree: sha256:") || !strings.Contains(out.String(), "oklab: "+byohTestCommit) {
@@ -306,7 +311,7 @@ func TestByohOutputModesAndGates(t *testing.T) {
 
 	// JSON: stdout carries only ok-cli-event/v1 objects; the engine output goes to stderr.
 	var stdout, stderr bytes.Buffer
-	if err := runByohUpWith([]string{"--topology", "byoh", "--release", digest, "--workspace", ws, "--from", "protect", "--json"}, nil, &stdout, &stderr, engine); err != nil {
+	if err := runByohUpWith([]string{"--topology", "byoh", "--release", digest, "--workspace", ws, "--json"}, nil, &stdout, &stderr, engine); err != nil {
 		t.Fatal(err)
 	}
 	statuses := []string{}
@@ -317,7 +322,7 @@ func TestByohOutputModesAndGates(t *testing.T) {
 		}
 		statuses = append(statuses, string(e.Status))
 	}
-	if strings.Join(statuses, ",") != "WAIT,OK,WAIT,OK,OK" || !strings.Contains(stderr.String(), "OKLab plan for protect") {
+	if strings.Join(statuses, ",") != strings.Repeat("WAIT,OK,", 12)+"OK" || !strings.Contains(stderr.String(), "OKLab plan for protect") {
 		t.Fatalf("json events %v stderr %q", statuses, stderr.String())
 	}
 
@@ -327,13 +332,13 @@ func TestByohOutputModesAndGates(t *testing.T) {
 		io.WriteString(stdout, "STOP: the workload is not authorized by the management administrator\n")
 		return errors.New("exit status 1")
 	}
-	err := runByohUpWith([]string{"--topology", "byoh", "--release", digest, "--workspace", ws, "--from", "provision"}, nil, &out, &out, gate)
+	err := runByohUpWith([]string{"--topology", "byoh", "--release", digest, "--workspace", ws}, nil, &out, &out, gate)
 	var reported reportedError
-	if !errors.As(err, &reported) || !strings.Contains(out.String(), "[STOP] Kubernetes provisioning stopped: the workload is not authorized") ||
-		!strings.Contains(out.String(), "technical log: ") || strings.Contains(out.String(), "[OK] Kubernetes provisioning") {
+	if !errors.As(err, &reported) || !strings.Contains(out.String(), "[STOP] Workload cluster bootstrap stopped: the workload is not authorized") ||
+		!strings.Contains(out.String(), "technical log: ") || strings.Contains(out.String(), "[OK] Workload cluster bootstrap") {
 		t.Fatalf("gate: %v %q", err, out.String())
 	}
-	if !strings.Contains(out.String(), "--from provision") {
+	if !strings.Contains(out.String(), "Repeat with: ok up --workspace "+ws) {
 		t.Fatalf("no continuation hint: %q", out.String())
 	}
 	logPath := out.String()[strings.Index(out.String(), "technical log: ")+len("technical log: "):]
@@ -369,9 +374,9 @@ func TestByohInterruptedStepIsStoppedNotSucceeded(t *testing.T) {
 		launches = append(launches, recordedLaunch{args: l.Args})
 		return exec.Command("/bin/sh", "-c", "kill -INT $$").Run()
 	}
-	err := runByohUpWith([]string{"--topology", "byoh", "--release", digest, "--workspace", ws, "--from", "enroll"}, nil, &out, &out, interrupted)
-	if err == nil || len(launches) != 1 || !strings.Contains(out.String(), "[STOP] Host enrollment was interrupted") ||
-		strings.Contains(out.String(), "[OK] Host enrollment") || strings.Contains(out.String(), "Day-0 sequence completed") {
+	err := runByohUpWith([]string{"--topology", "byoh", "--release", digest, "--workspace", ws}, nil, &out, &out, interrupted)
+	if err == nil || len(launches) != 1 || !strings.Contains(out.String(), "[STOP] Workload cluster bootstrap was interrupted") ||
+		strings.Contains(out.String(), "[OK] Workload cluster bootstrap") || strings.Contains(out.String(), "Day-0 sequence completed") {
 		t.Fatalf("interrupt: %v %d %q", err, len(launches), out.String())
 	}
 }
