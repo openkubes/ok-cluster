@@ -64,6 +64,11 @@ observed only through its event stream (`internal/lifecycle`):
 - A repeated `ok up` over completed steps is a verified no-op: no question, no authorization, one run per step and
   `[OK]` (live-qualified in Run 5, R4/L3b).
 
+**Unified workload up.** For a release that provides it (OKLab `873976a`, `lib/workload_up.py`), `ok up` in a
+workload workspace runs one `make up`. The engine lists only the pending steps in one bound plan, asks for one `ok`,
+reports `[i/n]` progress per step, and verifies completed steps without asking. `--from <step>` keeps the individual
+targets for explicit recovery. The management path and older releases keep the step sequence.
+
 **Operator experience (CR-1).** The engine fields below are optional and additive; without them, behaviour stays as it is.
 - The plan is shown grouped: summary, what will change, warnings, what stays protected, what is required, role, and
   validity. Digests appear with `--verbose`.

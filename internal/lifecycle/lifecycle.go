@@ -155,6 +155,16 @@ type Result struct {
 // ImplementsV1 reports whether an installed release directory carries an
 // engine that implements ok-lifecycle/v1. Older verified releases keep
 // their legacy output.
+// UnifiedUpMarkerFile marks a release whose workload `make up` plans,
+// authorizes and runs the whole pending Day-0 sequence as one bound plan.
+const UnifiedUpMarkerFile = "oklab/lib/workload_up.py"
+
+// UnifiedWorkloadUp reports whether a v1 release offers the unified workload up.
+func UnifiedWorkloadUp(releaseDir string) bool {
+	info, err := os.Lstat(filepath.Join(releaseDir, UnifiedUpMarkerFile))
+	return ImplementsV1(releaseDir) && err == nil && info.Mode().IsRegular()
+}
+
 func ImplementsV1(releaseDir string) bool {
 	info, err := os.Lstat(filepath.Join(releaseDir, EngineMarkerFile))
 	return err == nil && info.Mode().IsRegular()

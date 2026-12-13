@@ -576,6 +576,8 @@ func describe(kind, target string) string {
 			return "Management cluster installation"
 		}
 		return "Workload cluster bootstrap"
+	case "up":
+		return "Workload lifecycle"
 	case "destroy":
 		if kind == "management" {
 			return "Management teardown"
@@ -835,6 +837,13 @@ func runByohUpWith(args []string, stdin io.Reader, stdout, stderr io.Writer, sta
 		return err
 	}
 	steps := byohDay0[kind]
+	// A release with the unified workload up (OKLab 873976a) plans, authorizes
+	// and runs the whole pending sequence as one bound plan: one invocation, one
+	// question at most, a verified no-op without any. --from keeps the
+	// individual targets for explicit recovery.
+	if kind == "workload" && f.from == "" && lifecycle.UnifiedWorkloadUp(installedReleaseDir(f.release)) {
+		steps = []string{"up"}
+	}
 	if f.from != "" {
 		i := indexOf(steps, f.from)
 		if i < 0 {
@@ -850,8 +859,15 @@ func runByohUpWith(args []string, stdin io.Reader, stdout, stderr io.Writer, sta
 		if err := outsideRelease(f.workspace, launch.Dir); err != nil {
 			return run.stop(err)
 		}
+		if step == "up" && !lifecycle.UnifiedWorkloadUp(launch.Dir) {
+			return run.stop(fmt.Errorf("release %s changed during verification", f.release))
+		}
 		if _, err := run.step(launch, f.workspace, step, describe(kind, step)); err != nil {
-			run.ui.Info("Continue with: ok up --workspace "+f.workspace+" --from "+step, nil)
+			if step == "up" {
+				run.ui.Info("Repeat with: ok up --workspace "+f.workspace+" (the engine resumes the pending steps)", nil)
+			} else {
+				run.ui.Info("Continue with: ok up --workspace "+f.workspace+" --from "+step, nil)
+			}
 			return err
 		}
 	}

@@ -618,3 +618,70 @@ func TestV1RepeatedUpIsAVerifiedNoop(t *testing.T) {
 		t.Fatalf("not a verified no-op: prompts=%q relays=%q launches=%v\n%s", term.prompts, relays, launches, out.String())
 	}
 }
+
+// OKLab 873976a: a release with the unified workload up runs one `make up` with
+// one bound plan, ordered [i/n] progress and at most one question; a verified
+// repeat asks nothing. --from keeps the individual targets.
+func TestUnifiedWorkloadUp(t *testing.T) {
+	digest := installByohRelease(t, true, lifecycle.EngineMarkerFile, lifecycle.UnifiedUpMarkerFile)
+	state, _ := filepath.EvalSymlinks(t.TempDir())
+	t.Setenv("XDG_STATE_HOME", state)
+	ws := boundWorkspace(t, digest, "workload")
+	done := false
+	up := func(e *engineRun) error {
+		if done {
+			e.emit("OK", "WORKLOAD_VERIFIED_NOOP", "All workload steps are verified.", "verify", nil)
+			return e.finish("success", 0, nil)
+		}
+		plan := frozenPlan(t)
+		plan["changes"] = []string{"reserve", "enroll", "provision"}
+		plan["summary"] = "Reserve, enroll and provision cluster a."
+		e.emit("INFO", lifecycle.CodePlan, "Review the workload plan.", "plan", map[string]any{"plan": plan})
+		if !e.authorize(plan["plan_id"].(string)) {
+			return e.finish("stopped", 1, nil)
+		}
+		for _, s := range []string{"reserve", "enroll", "provision"} {
+			e.emit("WAIT", "STAGE_STARTED", "Running "+s+".", s, nil)
+			e.emit("OK", "STAGE_DONE", "Completed "+s+".", s, nil)
+		}
+		done = true
+		return e.finish("success", 0, nil)
+	}
+	term := &fakeTerminal{answers: []string{"ok\n"}}
+	term.install(t)
+	var launches, relays []string
+	var out bytes.Buffer
+	start := fakeEngine(t, workspaceInfo(digest, "workload"), &launches, &relays, map[string]engineScript{"up": up})
+	if err := runByohUpWith([]string{"--workspace", ws}, nil, &out, &out, start); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	got := out.String()
+	if strings.Join(launches, ",") != "workspace-info,up" || len(term.prompts) != 1 || strings.Join(relays, "") != "ok\n" ||
+		!strings.Contains(got, "Reserve, enroll and provision cluster a.") || !strings.Contains(got, "[OK] [1/3] Completed reserve.") ||
+		!strings.Contains(got, "[OK] [3/3] Completed provision.") || !strings.Contains(got, "[OK] Workload lifecycle: ") {
+		t.Fatalf("launches=%v prompts=%d\n%s", launches, len(term.prompts), got)
+	}
+	// Verified repeat: no plan, no question.
+	term2 := &fakeTerminal{}
+	term2.install(t)
+	launches, relays, out = nil, nil, bytes.Buffer{}
+	if err := runByohUpWith([]string{"--workspace", ws}, nil, &out, &out, start); err != nil ||
+		len(term2.prompts) != 0 || len(relays) != 0 || strings.Contains(out.String(), "Plan:") {
+		t.Fatalf("repeat: %v prompts=%d\n%s", err, len(term2.prompts), out.String())
+	}
+	// --from keeps the individual targets.
+	launches = nil
+	runByohUpWith([]string{"--workspace", ws, "--from", "protect"}, nil, &out, &out, start)
+	if strings.Join(launches, ",") != "workspace-info,protect" {
+		t.Fatalf("--from: %v", launches)
+	}
+	// Denied: STOP, nothing further.
+	done = false
+	term3 := &fakeTerminal{answers: []string{"no\n"}}
+	term3.install(t)
+	launches, out = nil, bytes.Buffer{}
+	if err := runByohUpWith([]string{"--workspace", ws}, nil, &out, &out, start); err == nil ||
+		!strings.Contains(out.String(), "[STOP] Workload lifecycle stopped") || !strings.Contains(out.String(), "Repeat with: ok up") {
+		t.Fatalf("denied: %v\n%s", err, out.String())
+	}
+}
