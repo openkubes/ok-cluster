@@ -40,6 +40,7 @@ const (
 var (
 	version                 = "0.0.0-dev"
 	revision                = "unknown"
+	artifact                = "" // build artifact identity (-X main.artifact=…), e.g. the acceptance build digest
 	sha256DigestPattern     = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 	stageReceiptFlagPattern = regexp.MustCompile(`^.+@sha256:[0-9a-f]{64}$`)
 )
@@ -672,7 +673,10 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := runContext(ctx, os.Args[1:], os.Stdout, os.Stderr); err != nil {
-		fmt.Fprintln(os.Stderr, "ERROR:", err)
+		var reported reportedError
+		if !errors.As(err, &reported) { // already shown as [FAIL]/[STOP] with its log location
+			fmt.Fprintln(os.Stderr, "ERROR:", err)
+		}
 		os.Exit(cliExitCode(err))
 	}
 }
@@ -697,11 +701,23 @@ func runContext(ctx context.Context, arguments []string, stdout, stderr io.Write
 }
 
 func dispatchContext(ctx context.Context, arguments []string, stdout, stderr io.Writer) error {
-	if len(arguments) >= 1 && arguments[0] == "up" && isByohTopology(arguments[1:]) {
+	if len(arguments) >= 1 && arguments[0] == "up" && routeByoh(arguments[1:]) {
 		return runByohUp(arguments[1:], os.Stdin, stdout, stderr)
 	}
+	if len(arguments) >= 1 && arguments[0] == "logs" {
+		return runLogs(ctx, arguments[1:], stdout, stderr)
+	}
+	if len(arguments) >= 1 && arguments[0] == "release-transition" {
+		return runByohTransition(arguments[1:], os.Stdin, stdout, stderr)
+	}
+	if action, rest, ok := byohCommand(arguments); ok && routeByoh(rest) {
+		return runByohSingle(action, rest, os.Stdin, stdout, stderr)
+	}
 	if len(arguments) >= 1 && arguments[0] == "init" {
-		if !isByohTopology(arguments[1:]) {
+		if len(arguments) == 1 && isTerminalReader(os.Stdin) {
+			return runByohWizard(ctx, os.Stdin, stdout, stderr, byohLaunch)
+		}
+		if !isByohTopology(arguments[1:]) && !hasFlag(arguments[1:], "--release") {
 			return errors.New(byohUsage + "\n\nFor local configuration use ok config init.")
 		}
 		return runByohInit(arguments[1:], os.Stdin, stdout, stderr)
@@ -737,7 +753,7 @@ func dispatchContext(ctx context.Context, arguments []string, stdout, stderr io.
 		return runSimpleDestroy(ctx, arguments[1], arguments[2:], stdout, stderr)
 	}
 	if len(arguments) == 1 && arguments[0] == "version" {
-		fmt.Fprintf(stdout, "%s %s\n", version, revision)
+		printVersion(stdout, time.Now())
 		return nil
 	}
 	if len(arguments) >= 3 && arguments[0] == "authority" && arguments[1] == "stage" && arguments[2] == "policy" {

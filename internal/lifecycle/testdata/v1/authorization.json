@@ -1,0 +1,9 @@
+{
+  "schema_version": "1",
+  "run_id": "run-example",
+  "plan_id": "sha256:0b481c9c3ce304627e0833184b7f564f2278c32a649134b0a816f9af0f025c47",
+  "role": "workload-operator",
+  "method": "interactive",
+  "approved_at": "2026-12-12T14:30:12Z",
+  "expires_at": "2026-12-12T14:45:00Z"
+}

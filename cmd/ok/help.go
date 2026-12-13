@@ -10,7 +10,43 @@ func isHelpArgument(argument string) bool {
 	return argument == "help" || argument == "--help" || argument == "-h"
 }
 
+// byohUpArguments returns the arguments of ok up / ok help up and whether help
+// was asked for, when they address a BYOH workspace: an explicit --workspace and
+// running inside the workspace route the same way.
+func byohUpArguments(arguments []string) (bool, bool) {
+	var rest []string
+	help := false
+	switch {
+	case len(arguments) >= 1 && arguments[0] == "up":
+		rest = arguments[1:]
+	case len(arguments) >= 2 && arguments[0] == "help" && arguments[1] == "up":
+		rest, help = arguments[2:], true
+	default:
+		return false, false
+	}
+	var flags []string
+	for _, a := range rest {
+		if isHelpArgument(a) {
+			help = true
+			continue
+		}
+		flags = append(flags, a)
+	}
+	return routeByoh(flags), help
+}
+
+func writeByohUpHelp(output io.Writer) {
+	fmt.Fprint(output, "Run the lifecycle of an OpenKubes BYOH workspace through its installed, verified release\n\n")
+	fmt.Fprintln(output, byohUsage)
+}
+
 func routeHelp(arguments []string, stdout io.Writer) bool {
+	if byoh, help := byohUpArguments(arguments); byoh {
+		if help {
+			writeByohUpHelp(stdout)
+		}
+		return help // without help, ok up runs the workspace lifecycle
+	}
 	if len(arguments) == 1 && arguments[0] == "up" && !upStdinIsTerminal() ||
 		len(arguments) >= 2 && arguments[0] == "up" && (arguments[1] == "--help" || arguments[1] == "-h") ||
 		len(arguments) == 2 && arguments[0] == "help" && arguments[1] == "up" {
@@ -236,6 +272,9 @@ Explicit form (unchanged):
   ok up --mode operator --topology same-plane -f <cluster.yaml> --workload-kubeconfig <private-dir>/<cluster>.yaml
 
 Legacy kind: Cluster manifests keep using the Runner workflow (ok up -f <manifest> --dry-run|--prepare|--live).
+
+BYOH workspaces (installed OKLab release): ok up --workspace /abs/<workspace>, or
+ok up inside the workspace; ok up --workspace /abs/<workspace> --help shows that workflow.
 `)
 }
 

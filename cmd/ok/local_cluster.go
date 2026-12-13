@@ -11,6 +11,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/openkubes/ok-cluster/internal/cliux"
 	"io"
 	"net"
 	"net/http"
@@ -1679,7 +1680,7 @@ func runLocalDown(ctx context.Context, arguments []string, runtime localRuntime,
 	if err != nil && !errors.Is(err, io.EOF) {
 		return err
 	}
-	if strings.TrimSpace(answer) != "ok" {
+	if !cliux.Confirm(answer, "ok") {
 		_, _ = fmt.Fprintln(stdout, "Cancelled; cluster and local state were not changed.")
 		return nil
 	}
