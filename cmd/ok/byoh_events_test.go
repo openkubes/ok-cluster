@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -683,5 +684,68 @@ func TestUnifiedWorkloadUp(t *testing.T) {
 	if err := runByohUpWith([]string{"--workspace", ws}, nil, &out, &out, start); err == nil ||
 		!strings.Contains(out.String(), "[STOP] Workload lifecycle stopped") || !strings.Contains(out.String(), "Repeat with: ok up") {
 		t.Fatalf("denied: %v\n%s", err, out.String())
+	}
+}
+
+// An explicit --workspace and running inside the workspace route ok up, its
+// flags and its help identically to the BYOH lifecycle; nothing reaches the
+// legacy Same-Plane/Runner rewrite.
+func TestExplicitWorkspaceAndCurrentDirectoryRouteAlike(t *testing.T) {
+	_, ws := v1Release(t, "workload")
+	cwd, _ := os.Getwd()
+	t.Cleanup(func() { os.Chdir(cwd) })
+	outside := t.TempDir()
+	check := func(where string, extra []string) {
+		t.Helper()
+		for _, args := range [][]string{
+			append([]string{"up"}, extra...),
+			append([]string{"up", "--from", "provision"}, extra...),
+			append([]string{"up", "--verbose"}, extra...),
+		} {
+			if len(args) == 1 {
+				continue // bare ok up in a non-terminal is covered below
+			}
+			if got := canonicalProductArguments(args); !reflect.DeepEqual(got, args) {
+				t.Fatalf("%s: %v rewritten to %v", where, args, got)
+			}
+			var out bytes.Buffer
+			if routeHelp(args, &out) || out.Len() != 0 {
+				t.Fatalf("%s: %v answered by help:\n%s", where, args, out.String())
+			}
+		}
+		for _, args := range [][]string{
+			append([]string{"up", "--help"}, extra...),
+			append(append([]string{"up"}, extra...), "-h"),
+			append([]string{"help", "up"}, extra...),
+		} {
+			var out bytes.Buffer
+			if !routeHelp(canonicalProductArguments(args), &out) ||
+				!strings.Contains(out.String(), "ok release-transition") || strings.Contains(out.String(), "Talos/KubeVirt") {
+				t.Fatalf("%s: %v help:\n%s", where, args, out.String())
+			}
+		}
+	}
+	os.Chdir(outside)
+	check("explicit", []string{"--workspace", ws})
+	check("explicit=", []string{"--workspace=" + ws})
+	os.Chdir(ws)
+	check("inside", nil)
+	var out bytes.Buffer
+	if routeHelp([]string{"up"}, &out) {
+		t.Fatalf("ok up inside the workspace answered by help:\n%s", out.String())
+	}
+
+	// Outside any workspace the Same-Plane workflow is unchanged and points to BYOH.
+	os.Chdir(outside)
+	out.Reset()
+	if !routeHelp([]string{"up", "--help"}, &out) || !strings.Contains(out.String(), "Talos/KubeVirt") ||
+		!strings.Contains(out.String(), "ok up --workspace /abs/<workspace>") {
+		t.Fatalf("Same-Plane help:\n%s", out.String())
+	}
+	if got := canonicalProductArguments([]string{"up", "-f", "c.yaml", "--dry-run"}); got[0] != "cluster" {
+		t.Fatalf("legacy runner route changed: %v", got)
+	}
+	if got := canonicalProductArguments([]string{"up", "--workspace", workspace(t, "workload"), "--from", "provision"}); got[0] != "cluster" {
+		t.Fatalf("unbound workspace must not route to BYOH: %v", got)
 	}
 }
