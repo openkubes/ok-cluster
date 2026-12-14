@@ -192,6 +192,7 @@ type byohRun struct {
 	stderr  io.Writer
 	release string
 	dev     string
+	guided  *guidedApproval
 	runs    []string // ok-lifecycle/v1 run IDs of this command, in order
 }
 
@@ -472,6 +473,7 @@ type eventView struct {
 	stdin     *os.File
 	prompting bool
 	steps     []string // the authorized sub-steps of the last plan (CR-1 progress)
+	plan      lifecycle.Event
 }
 
 // progress is "[i/n] " for an authorized sub-step of the current plan.
@@ -508,6 +510,7 @@ func (h *eventView) handle(e lifecycle.Event) {
 		plan, err := lifecycle.PlanOf(e)
 		if err == nil {
 			h.steps = plan.Changes
+			h.plan = e
 		}
 		if err == nil && !r.ui.JSON() {
 			r.ui.Emit(cliux.Event{Status: cliux.Info, Step: e.Step, Message: e.Message})
@@ -556,7 +559,27 @@ func (h *eventView) handle(e lifecycle.Event) {
 func (h *eventView) authorize(e lifecycle.Event) {
 	r := h.r
 	r.ui.Close()
-	if r.dev != "" {
+	if r.guided != nil {
+		approved, err := r.guided.authorize(h.name, e, h.plan)
+		if err != nil {
+			r.log.Note("guided approval evidence could not be saved: %v", err)
+			h.closeStdin()
+			return
+		}
+		if approved {
+			r.log.Note("installation approval %s covers %s plan %s", r.guided.planID, h.name, e.PlanID)
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			if h.stdin != nil {
+				if _, err := h.stdin.WriteString("ok\n"); err != nil {
+					r.log.Note("could not relay the scoped installation approval: %v", err)
+					h.closeStdinLocked()
+				}
+			}
+			return
+		}
+	}
+	if r.dev != "" && r.guided == nil {
 		r.log.Note("unexpected terminal authorization request in development session")
 		h.closeStdin()
 		return

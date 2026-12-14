@@ -1,6 +1,6 @@
 # Install OpenKubes on your Ubuntu VMs
 
-Install the approved OK CLI for macOS ARM64, Linux AMD64 or Linux ARM64. Prepare an Ubuntu 24.04 management VM and two Ubuntu BYOH hosts, one control plane and one worker. The operator needs OpenSSH, noninteractive root SSH to the prepared hosts and the existing audit collector, and access to both private Kubernetes API addresses on TCP 6443. Obtain each server's ED25519 SHA-256 fingerprint independently, for example from its VM console.
+Install the approved OK CLI for macOS ARM64, Linux AMD64 or Linux ARM64. Prepare an Ubuntu 24.04 management VM and two Ubuntu BYOH hosts, one control plane and one worker. The operator needs OpenSSH and jq on PATH, noninteractive root SSH to the prepared hosts and the existing audit collector, and access to both private Kubernetes API addresses on TCP 6443. Obtain each server's ED25519 SHA-256 fingerprint independently, for example from its VM console.
 
 ```text
 ok init

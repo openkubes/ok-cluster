@@ -97,11 +97,18 @@ func (r *byohRun) writeBinding(workload string, b lifecycle.Binding, continuing 
 		r.ui.Info("The workload day0.yaml already carries this administrator binding", nil)
 		return nil
 	}
-	if r.dev != "" {
+	covered := false
+	if continuing && r.guided != nil {
+		covered, err = r.guided.transfer(b, path, previous)
+		if err != nil {
+			return r.stop(err)
+		}
+	}
+	if r.dev != "" && r.guided == nil {
 		if _, err := installerrelease.DevelopmentSession(r.dev, workload); err != nil {
 			return r.stop(err)
 		}
-	} else {
+	} else if !covered {
 		lines := []string{"Administrator binding for workload " + b.Workload,
 			"  sha256    " + digest,
 			"  file      " + path}

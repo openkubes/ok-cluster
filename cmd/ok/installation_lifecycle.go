@@ -31,7 +31,7 @@ func newInstallationDriver(ctx context.Context, name, path string, p installatio
 	flags.workspace, flags.release, flags.dev = dir, p.Release, p.DevelopmentRuntime
 	start := func(launch installerrelease.Launch, dir string, stdin io.Reader, stdout, stderr io.Writer) error {
 		cmd := exec.CommandContext(ctx, launch.Path, launch.Args...)
-		configureClusterProvisionProcess(cmd)
+		configureGuidedLifecycleProcess(cmd)
 		cmd.Env, cmd.Dir, cmd.Stdin, cmd.Stdout, cmd.Stderr = launch.Env, dir, stdin, stdout, stderr
 		return cmd.Run()
 	}
@@ -126,8 +126,12 @@ func (d *installationDriver) step(dir, name, label string, quiet bool, args ...s
 	// An inherited setting must not select a different deployment directory.
 	launch.Env = slices.DeleteFunc(launch.Env, func(setting string) bool {
 		key, _, _ := strings.Cut(setting, "=")
-		return key == "OKLAB_WORKSPACE" || key == "OKC_INIT_WORKSPACE" || key == "OKC_INSTALLATION_PROFILE"
+		return key == "OKLAB_WORKSPACE" || key == "OKC_INIT_WORKSPACE" || key == "OKC_INSTALLATION_PROFILE" ||
+			key == guidedConfirmationEnv
 	})
+	if d.run.guided != nil {
+		launch.Env = append(launch.Env, guidedConfirmationEnv+"="+guidedConfirmation)
+	}
 	result, err := d.run.engine(launch, dir, name, label, quiet)
 	if err == nil {
 		err = d.ctx.Err()
@@ -197,6 +201,9 @@ func (d *installationDriver) initialize() error {
 }
 
 func (d *installationDriver) up() error {
+	if _, err := exec.LookPath("jq"); err != nil {
+		return d.run.stop(errors.New("ok up requires jq on the operator's PATH"))
+	}
 	state, err := d.state()
 	if err != nil {
 		return err
@@ -217,6 +224,10 @@ func (d *installationDriver) up() error {
 	if state.Workload == "tearing-down" || state.Workload == "removed" {
 		return d.run.stop(errors.New("workload teardown is pending or complete; run ok down to finish this installation"))
 	}
+	if err := d.beginGuidedApproval(state); err != nil {
+		return d.run.stop(err)
+	}
+	defer func() { d.run.guided = nil }()
 	if err := d.targetStep(d.management, "bootstrap", "Management bootstrap"); err != nil {
 		return err
 	}
@@ -235,6 +246,16 @@ func (d *installationDriver) up() error {
 	}
 	switch state.Workload {
 	case "absent", "configured":
+		if d.run.guided != nil {
+			verified, err := d.state()
+			if err != nil {
+				return err
+			}
+			d.run.guided.managementUID = verified.ManagementUID
+			if err := d.run.guided.track(d.workload, "day0.yaml", "cluster.yaml", "inventory.yaml"); err != nil {
+				return d.run.stop(err)
+			}
+		}
 		result, err := d.step(d.management, "authorize", "Management administrator handoff", false, "WORKLOAD="+d.workload)
 		if err != nil {
 			return err
@@ -251,6 +272,12 @@ func (d *installationDriver) up() error {
 		}
 		if state.Workload != "authorized" {
 			return d.run.stop(errors.New("the administrator binding was not transferred; run ok up to continue"))
+		}
+		if d.run.guided != nil && state.ManagementUID == d.run.guided.managementUID {
+			d.run.guided.slotUID = state.SlotUID
+			if err := d.run.guided.track(d.workload, "day0.yaml"); err != nil {
+				return d.run.stop(err)
+			}
 		}
 	case "authorized", "installing", "protected":
 	default:
@@ -270,8 +297,16 @@ func (d *installationDriver) prepareAuthority() error {
 	if err := d.targetStep(d.management, "hosts-prepare", "Prepare the declared workload hosts"); err != nil {
 		return err
 	}
-	return d.targetStep(d.management, "installation-authority", "Bind the verified reservation authority",
-		"INSTALLATION_PROFILE="+d.profile)
+	if err := d.targetStep(d.management, "installation-authority", "Bind the verified reservation authority",
+		"INSTALLATION_PROFILE="+d.profile); err != nil {
+		return err
+	}
+	if d.run.guided != nil {
+		if err := d.run.guided.track(d.management, "day0.yaml", "authority.json"); err != nil {
+			return d.run.stop(err)
+		}
+	}
+	return nil
 }
 
 func (d *installationDriver) status() error {

@@ -39,6 +39,37 @@ func configureClusterProvisionProcess(command *exec.Cmd) {
 	}
 }
 
+// Give the recipe's engine a bounded interval to close its guards and write
+// its own terminal lifecycle result before forcing the process group down.
+func configureGuidedLifecycleProcess(command *exec.Cmd) {
+	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	command.WaitDelay = 2 * time.Second
+	command.Cancel = func() error {
+		if command.Process == nil {
+			return os.ErrProcessDone
+		}
+		group := -command.Process.Pid
+		if err := syscall.Kill(group, syscall.SIGINT); err != nil && !errors.Is(err, syscall.ESRCH) {
+			return err
+		}
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			err := syscall.Kill(group, 0)
+			if errors.Is(err, syscall.ESRCH) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		if err := syscall.Kill(group, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+			return err
+		}
+		return nil
+	}
+}
+
 // lockProvisionAllocation takes a non-blocking exclusive flock on
 // <clusters>/.allocate.lock. It serializes allocation for this user on this
 // machine only; independent machines or operators are not coordinated.

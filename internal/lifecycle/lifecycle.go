@@ -140,10 +140,13 @@ type Kubeconfig struct {
 // InstallationInfo describes the engine's local receipt state for a guided
 // installation. Live status and every mutation still use the lifecycle targets.
 type InstallationInfo struct {
-	Management string `json:"management"`
-	Workload   string `json:"workload"`
-	Authority  bool   `json:"authority"`
-	Preparing  bool   `json:"preparing,omitempty"`
+	Management       string `json:"management"`
+	Workload         string `json:"workload"`
+	Authority        bool   `json:"authority"`
+	Preparing        bool   `json:"preparing,omitempty"`
+	ConfirmationPlan string `json:"confirmation_plan,omitempty"`
+	ManagementUID    string `json:"management_uid,omitempty"`
+	SlotUID          string `json:"slot_uid,omitempty"`
 }
 
 // Result is the terminal result projection (details.result, result.json).
