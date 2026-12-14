@@ -70,8 +70,11 @@ python3 "$ROOT/scripts/verify_third_party_licenses.py" --platform "$GOOS_TARGET/
 cp -R "$STAGE/ok-cluster/THIRD_PARTY_LICENSES" "$STAGE/THIRD_PARTY_LICENSES"
 
 mkdir -p "$STAGE/ok-cluster/.tools/bin"
-(cd "$ROOT" && GOWORK=off GOFLAGS= CGO_ENABLED=0 GOOS="$GOOS_TARGET" GOARCH="$GOARCH_TARGET" go build -mod=readonly -trimpath -buildvcs=false \
-  -ldflags "-s -w -X=main.version=$VERSION -X=main.revision=$COMMIT" -o "$STAGE/ok-cluster/.tools/bin/ok" ./cmd/ok)
+INSTALLER_DIGEST="${OK_INSTALLER_BUILD_DIGEST:-}"
+[[ -z "$INSTALLER_DIGEST" || "$INSTALLER_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] ||
+  fail "OK_INSTALLER_BUILD_DIGEST must be an approved sha256 index digest"
+(cd "$ROOT" && GOWORK=off GOFLAGS='' CGO_ENABLED=0 GOOS="$GOOS_TARGET" GOARCH="$GOARCH_TARGET" go build -mod=readonly -trimpath -buildvcs=false \
+  -ldflags "-s -w -X=main.version=$VERSION -X=main.revision=$COMMIT -X=main.defaultInstallerDigest=$INSTALLER_DIGEST" -o "$STAGE/ok-cluster/.tools/bin/ok" ./cmd/ok)
 CHART="$STAGE/ok-cluster/.tools/cilium-1.19.6.tgz"
 python3 "$ROOT/scripts/prepare_cilium_chart.py" --cache "$CHART" ${CHART_SOURCE:+--source "$CHART_SOURCE"} >/dev/null
 python3 "$ROOT/scripts/prepare_cilium_chart.py" --cache "$CHART" --verify-only >/dev/null
@@ -85,6 +88,7 @@ version: $VERSION
 platform: $GOOS_TARGET/$GOARCH_TARGET
 ok-cluster commit: $COMMIT   (embedded in bin/ok as its revision; ok-cluster/ is checked out at it)
 ok-linux commit: $OK_LINUX_COMMIT   (pinned in bin/ok; ok-linux/ is checked out at it)
+installer index digest: ${INSTALLER_DIGEST:-unconfigured}
 bin/ok sha256: $(sha256_of "$STAGE/ok-cluster/.tools/bin/ok")
 cilium-1.19.6.tgz sha256: $(sha256_of "$CHART")
 go: $(go version | cut -d' ' -f3)

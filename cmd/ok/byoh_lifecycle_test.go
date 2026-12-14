@@ -25,6 +25,23 @@ const byohTestCommit = "0123456789abcdef0123456789abcdef01234567"
 // complete or not, and makes the CLI trust its key for the test.
 func installByohRelease(t *testing.T, complete bool, extra ...string) string {
 	t.Helper()
+	digest, layout, root := byohReleaseLayout(t, complete, extra...)
+	cache, err := installerrelease.DefaultCacheRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref, err := installerrelease.ParseReference("oci-layout:" + layout + "@" + digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := installerrelease.Pull(ref, installerrelease.Options{CacheRoot: cache, Platform: runtime.GOOS + "/" + runtime.GOARCH, Trust: root}); err != nil {
+		t.Fatal(err)
+	}
+	return digest
+}
+
+func byohReleaseLayout(t *testing.T, complete bool, extra ...string) (string, string, installerrelease.TrustRoot) {
+	t.Helper()
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("NO_COLOR", "")
@@ -83,13 +100,6 @@ func installByohRelease(t *testing.T, complete bool, extra ...string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ref, err := installerrelease.ParseReference("oci-layout:" + layout + "@" + digest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := installerrelease.Pull(ref, installerrelease.Options{CacheRoot: cache, Platform: platform, Trust: root}); err != nil {
-		t.Fatal(err)
-	}
 	t.Cleanup(func() { // installed trees are read-only
 		filepath.Walk(cache, func(p string, info os.FileInfo, err error) error {
 			if err == nil && info.IsDir() {
@@ -98,7 +108,7 @@ func installByohRelease(t *testing.T, complete bool, extra ...string) string {
 			return nil
 		})
 	})
-	return digest
+	return digest, layout, root
 }
 
 type recordedLaunch struct {

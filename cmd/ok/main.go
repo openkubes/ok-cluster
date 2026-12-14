@@ -714,13 +714,18 @@ func dispatchContext(ctx context.Context, arguments []string, stdout, stderr io.
 		return runByohSingle(action, rest, os.Stdin, stdout, stderr)
 	}
 	if len(arguments) >= 1 && arguments[0] == "init" {
-		if len(arguments) == 1 && isTerminalReader(os.Stdin) {
-			return runByohWizard(ctx, os.Stdin, stdout, stderr, byohLaunch)
+		rest := arguments[1:]
+		if !hasFlag(rest, "--topology") && !hasFlag(rest, "--workspace") && !hasFlag(rest, "--release") &&
+			!hasFlag(rest, "--dev") && !hasFlag(rest, "--management") {
+			return initInstallation(ctx, rest, os.Stdin, stdout, stderr)
 		}
-		if !isByohTopology(arguments[1:]) && !hasFlag(arguments[1:], "--release") && !hasFlag(arguments[1:], "--dev") {
-			return errors.New(byohUsage + "\n\nFor local configuration use ok config init.")
+		return runByohInit(rest, os.Stdin, stdout, stderr)
+	}
+	if len(arguments) >= 1 && selectedInstallation(arguments[1:]) {
+		switch arguments[0] {
+		case "up", "status", "recover", "down":
+			return runInstallationCommand(ctx, arguments[0], arguments[1:], os.Stdin, stdout, stderr)
 		}
-		return runByohInit(arguments[1:], os.Stdin, stdout, stderr)
 	}
 	if len(arguments) >= 1 && arguments[0] == "up" {
 		if hasExplicitUpMode(arguments[1:]) {

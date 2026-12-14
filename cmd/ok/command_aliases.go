@@ -13,7 +13,7 @@ func canonicalProductArguments(arguments []string) []string {
 	var command []string
 	consumed := 1
 	switch {
-	case arguments[offset] == "up" && routeByoh(arguments[offset+1:]):
+	case arguments[offset] == "up" && (routeByoh(arguments[offset+1:]) || selectedInstallation(arguments[offset+1:])):
 		// BYOH through the verified Universal Installer release: --topology byoh,
 		// --workspace <bound workspace>, or the current directory is one.
 		return arguments

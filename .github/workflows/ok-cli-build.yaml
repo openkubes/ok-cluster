@@ -37,6 +37,10 @@ name: OK CLI build and acceptance
         required: false
         default: false
         type: boolean
+      installer_digest:
+        description: "Approved sha256 index digest of the signed BYOH runtime (required for release builds)"
+        required: false
+        type: string
 
 permissions: {}
 
@@ -61,6 +65,7 @@ jobs:
           INPUT_COMMIT: ${{ inputs.commit }}
           INPUT_RELEASE: ${{ inputs.release }}
           INPUT_ATTEST: ${{ inputs.attest }}
+          OK_INSTALLER_BUILD_DIGEST: ${{ inputs.installer_digest }}
         run: |
           python3 - <<'PY'
           import os, re, sys
@@ -68,6 +73,9 @@ jobs:
           release, attest = os.environ["INPUT_RELEASE"] == "true", os.environ["INPUT_ATTEST"] == "true"
           if attest and not release:
               sys.exit("attest=true is only allowed for official builds (release=true); acceptance builds never create public attestations")
+          digest = os.environ.get("OK_INSTALLER_BUILD_DIGEST", "")
+          if (release or digest) and not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+              sys.exit("official builds require an approved installer sha256 index digest")
           ok = re.fullmatch(r"[0-9a-f]{40}", commit) and (
               re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", version) if release else re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+-rc[0-9]+", version))
           sys.exit(0 if ok else "version/commit/release combination refused: official vX.Y.Z needs release=true, vX.Y.Z-rcN needs release=false")
@@ -112,6 +120,8 @@ jobs:
             target: darwin-amd64
           - runner: ubuntu-24.04
             target: linux-amd64
+          - runner: ubuntu-24.04-arm
+            target: linux-arm64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     permissions:
@@ -150,6 +160,7 @@ jobs:
           INPUT_COMMIT: ${{ inputs.commit }}
           INPUT_RELEASE: ${{ inputs.release }}
           TARGET: ${{ matrix.target }}
+          OK_INSTALLER_BUILD_DIGEST: ${{ inputs.installer_digest }}
           PYTHONDONTWRITEBYTECODE: "1"
         run: |
           set -euo pipefail

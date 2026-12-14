@@ -29,7 +29,7 @@ Both make targets run it. It needs to run as a normal user, with `git`, `go`, `p
 
 1. **source:** `ok-cluster` HEAD equals `--commit` and is clean. Official builds: the tag points at `--commit`. `ok-linux` is at the commit pinned in `cmd/ok/cluster_provision.go` and is clean. The Cilium chart matches the pinned SHA-256.
 2. **tests:** `go vet ./cmd/ok`, `go test ./cmd/ok`, `tests/release_bundle_test.py`, `tests/install_ok_test.py`.
-3. **build:** darwin/arm64, darwin/amd64 and linux/amd64 bundles into a new or empty output directory (never overwritten, never inside a checkout).
+3. **build:** darwin/arm64, darwin/amd64, linux/amd64 and linux/arm64 bundles into a new or empty output directory (never overwritten, never inside a checkout).
 4. **verify:** each archive against its `.sha256`, and `release.txt` version, platform and both commits.
 5. **smoke:** isolated and offline, for the bundle native to the machine running it:
    - `install-ok.sh` into a private prefix, then `ok version`;
@@ -55,7 +55,7 @@ make ok-rc-smoke-install RC_VERSION=v1.0.1-rc3 RC_COMMIT=<approved-commit> RC_OU
 
 Overrides: `OK_LINUX_PATH=…`, `CILIUM_CHART=…`, `RC_OUT=…`, `RC_WORK=…` (where the isolated smoke installs and logs go; by default a new directory under `$TMPDIR`, kept for inspection).
 
-**Each machine smoke-tests only its native bundle.** Run `ok-rc-smoke-install` on the other platform too, natively: macOS ARM64 on Apple Silicon, macOS AMD64 on Intel Mac, and Linux AMD64 on Linux or WSL2. Building uses the Go module cache or proxy as configured for `go build`; the smoke test needs no network.
+**Each machine smoke-tests only its native bundle.** Run `ok-rc-smoke-install` natively on each target platform, including Linux ARM64. Building uses the Go module cache or proxy as configured for `go build`. The smoke test needs no network.
 
 ## Official build pipeline: GitHub Actions
 
@@ -65,7 +65,9 @@ Overrides: `OK_LINUX_PATH=…`, `CILIUM_CHART=…`, `RC_OUT=…`, `RC_WORK=…` 
 |---|---|
 | Trigger | manual only: **Actions → OK CLI build and acceptance → Run workflow** on `main`. Inputs: `version`, `commit` (full 40-character SHA), `release` (default off) and `attest` (default off; refused unless `release` is on). Dispatch needs write access. There is no `pull_request` trigger, so PR code never runs here. |
 | Commit identity | a `bind` job validates the inputs (passed via `env`, never interpolated into shell). It checks out exactly `commit` and requires it to be on `main`. For `release=true`, the tag `version` must already point at `commit`, and the script checks that again. |
-| Runners and toolchain | `macos-15` builds and accepts `darwin-arm64`, `macos-15-intel` builds and accepts `darwin-amd64`, and `ubuntu-24.04` builds and accepts `linux-amd64`, each natively (`--targets`). Go **1.24.13** is pinned explicitly, without a dependency cache. |
+| Runners and toolchain | `macos-15` builds `darwin-arm64`, `macos-15-intel` builds `darwin-amd64`, `ubuntu-24.04` builds `linux-amd64`, and `ubuntu-24.04-arm` builds `linux-arm64`. Each runner accepts its native bundle. Go **1.24.13** is pinned explicitly, without a dependency cache. |
+
+For an official build, set the workflow's `installer_digest` input to the approved OCI index digest for that version. The build embeds it in `ok` and records it in `release.txt`. The CLI uses this digest to fetch and verify the signed runtime during [BYOH installation](byoh-installation.md).
 | Checks | per runner, the full script: source identity (clean commit, pinned `ok-linux`, chart SHA-256), tests, native build, `.sha256`, `release.txt`, isolated install and first-run smoke. |
 | Outputs | Actions artifacts `ok-<version>-<target>` (bundle, `.sha256`, acceptance report JSON; kept 30 days), and logs on failure. Nothing is installed outside the runner. |
 | Permissions | the workflow default is `{}`. Build jobs get `contents: read` only, with `persist-credentials: false`. `attest-gate` gets `actions: read` only. Only the `attest` job gets `id-token: write` / `attestations: write`; it runs no repository code, only downloads the bundles, re-checks their SHA-256 and calls `actions/attest`. |

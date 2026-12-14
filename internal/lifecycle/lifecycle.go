@@ -137,19 +137,29 @@ type Kubeconfig struct {
 	Path string `json:"path"`
 }
 
+// InstallationInfo describes the engine's local receipt state for a guided
+// installation. Live status and every mutation still use the lifecycle targets.
+type InstallationInfo struct {
+	Management string `json:"management"`
+	Workload   string `json:"workload"`
+	Authority  bool   `json:"authority"`
+	Preparing  bool   `json:"preparing,omitempty"`
+}
+
 // Result is the terminal result projection (details.result, result.json).
 type Result struct {
-	SchemaVersion        string         `json:"schema_version"`
-	RunID                string         `json:"run_id"`
-	PlanID               string         `json:"plan_id,omitempty"`
-	Outcome              string         `json:"outcome"`
-	ExitStatus           int            `json:"exit_status"`
-	EvidenceRef          string         `json:"evidence_ref"`
-	Workspace            *WorkspaceInfo `json:"workspace,omitempty"`
-	AdministratorBinding *Binding       `json:"administrator_binding,omitempty"`
-	Reason               string         `json:"reason,omitempty"`     // CR-1: operator-safe cause
-	Next                 string         `json:"next,omitempty"`       // CR-1: supported next step
-	Kubeconfig           *Kubeconfig    `json:"kubeconfig,omitempty"` // CR-1
+	SchemaVersion        string            `json:"schema_version"`
+	RunID                string            `json:"run_id"`
+	PlanID               string            `json:"plan_id,omitempty"`
+	Outcome              string            `json:"outcome"`
+	ExitStatus           int               `json:"exit_status"`
+	EvidenceRef          string            `json:"evidence_ref"`
+	Workspace            *WorkspaceInfo    `json:"workspace,omitempty"`
+	Installation         *InstallationInfo `json:"installation,omitempty"`
+	AdministratorBinding *Binding          `json:"administrator_binding,omitempty"`
+	Reason               string            `json:"reason,omitempty"`     // CR-1: operator-safe cause
+	Next                 string            `json:"next,omitempty"`       // CR-1: supported next step
+	Kubeconfig           *Kubeconfig       `json:"kubeconfig,omitempty"` // CR-1
 }
 
 // ImplementsV1 reports whether an installed release directory carries an

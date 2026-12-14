@@ -41,6 +41,30 @@ func writeByohUpHelp(output io.Writer) {
 }
 
 func routeHelp(arguments []string, stdout io.Writer) bool {
+	if len(arguments) >= 2 {
+		if arguments[0] == "init" && isHelpArgument(arguments[1]) || arguments[0] == "help" && arguments[1] == "init" {
+			fmt.Fprintln(stdout, installationUsage)
+			return true
+		}
+		if arguments[0] == "help" || containsFlagHelp(arguments[1:]) {
+			cmd, rest := arguments[0], arguments[1:]
+			if cmd == "help" {
+				cmd, rest = rest[0], rest[1:]
+			}
+			switch cmd {
+			case "up", "status", "recover", "down":
+				if selectedInstallation(rest) && !routeByoh(rest) {
+					fmt.Fprintf(stdout, "usage: ok %s [--verbose|--debug|--json]\nUses the installation saved by ok init.\n", cmd)
+					return true
+				}
+			}
+		} else if arguments[0] == "up" && selectedInstallation(arguments[1:]) {
+			return false
+		}
+	}
+	if len(arguments) == 1 && arguments[0] == "up" && selectedInstallation(nil) && !routeByoh(nil) {
+		return false
+	}
 	if byoh, help := byohUpArguments(arguments); byoh {
 		if help {
 			writeByohUpHelp(stdout)
@@ -224,7 +248,11 @@ Usage:
 
 Commands:
   cluster     Validate, prepare, and explicitly run cluster workflows
-  up          Explicit operator-mode Same-Plane plan + provision workflow
+  init        Configure a BYOH installation and verify its runtime
+  up          Install the configured cluster or run a Same-Plane workflow
+  status      Inspect the configured BYOH installation
+  recover     Continue a recorded BYOH operation
+  down        Tear down the configured BYOH installation
   preview     Experimental local-only authoring preview (no authority or mutation)
   destroy     Destroy a cluster created by ok up (ok destroy <name>)
   local       Manage the dedicated local kind + Console demo environment
