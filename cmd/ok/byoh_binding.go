@@ -51,9 +51,16 @@ func setAdministratorDigest(data []byte, digest string) ([]byte, string, error) 
 }
 
 func (r *byohRun) transferBinding(workload string, b lifecycle.Binding) error {
+	return r.writeBinding(workload, b, false)
+}
+
+func (r *byohRun) writeBinding(workload string, b lifecycle.Binding, continuing bool) error {
 	path := filepath.Join(workload, "day0.yaml")
 	digest := strings.TrimPrefix(b.SHA256, "sha256:")
 	manual := fmt.Sprintf("Set administrator.sha256 in %s to %s before ok up in the workload", path, digest)
+	if continuing {
+		manual = "Run ok up to review the administrator handoff again."
+	}
 	if b.Day0Path != path || !hexDigest.MatchString(digest) {
 		r.ui.Warn(fmt.Sprintf("The engine reported binding %q for %s; it was not transferred", b.SHA256, b.Day0Path), nil)
 		return nil
@@ -72,7 +79,9 @@ func (r *byohRun) transferBinding(workload string, b lifecycle.Binding) error {
 			return r.stop(fmt.Errorf("the engine reported the administrator binding as transferred, but %s does not carry %s", path, digest))
 		}
 		r.ui.Emit(cliux.Event{Status: cliux.OK, Step: "binding", Message: "Administrator binding is in " + path + " (read back)"})
-		r.ui.Info("Next, the workload operator: ok up --workspace "+workload, nil)
+		if !continuing {
+			r.ui.Info("Next, the workload operator: ok up --workspace "+workload, nil)
+		}
 		return nil
 	}
 	data, err := os.ReadFile(path)
@@ -100,7 +109,11 @@ func (r *byohRun) transferBinding(workload string, b lifecycle.Binding) error {
 			lines = append(lines, "  replaces  "+previous)
 		}
 		r.ui.Text(lines...)
-		line, err := readTerminal("Type ok to write administrator.sha256 into the workload day0.yaml (anything else skips): ")
+		prompt := "Type ok to write administrator.sha256 into the workload day0.yaml (anything else skips): "
+		if continuing {
+			prompt = "Type ok to transfer the verified administrator binding to this workload (anything else skips): "
+		}
+		line, err := readTerminal(prompt)
 		if err != nil || strings.TrimRight(line, "\r\n") != "ok" {
 			r.log.Note("binding transfer not confirmed")
 			r.ui.Info("Not transferred. "+manual, nil)
@@ -133,7 +146,13 @@ func (r *byohRun) transferBinding(workload string, b lifecycle.Binding) error {
 		return r.stop(fmt.Errorf("%s readback differs after the transfer", path))
 	}
 	r.log.Note("administrator binding %s written to %s", digest, path)
-	r.ui.Emit(cliux.Event{Status: cliux.OK, Step: "binding", Message: "Administrator binding transferred into " + path})
-	r.ui.Info("Next, the workload operator: ok up --workspace "+workload, nil)
+	message := "Administrator binding transferred into " + path
+	if continuing {
+		message = "Verified administrator binding transferred"
+	}
+	r.ui.Emit(cliux.Event{Status: cliux.OK, Step: "binding", Message: message})
+	if !continuing {
+		r.ui.Info("Next, the workload operator: ok up --workspace "+workload, nil)
+	}
 	return nil
 }

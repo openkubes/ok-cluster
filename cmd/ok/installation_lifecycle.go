@@ -181,10 +181,16 @@ func (d *installationDriver) initialize() error {
 	if err != nil {
 		return err
 	}
-	if state.Management == "absent" {
+	switch state.Management {
+	case "absent":
 		if err := d.initWorkspace(d.management, ""); err != nil {
 			return err
 		}
+	case "removed":
+		d.report("This installation has a verified teardown. Its receipts are retained.", map[string]string{"target": d.target})
+		return nil
+	case "tearing-down":
+		return d.run.stop(errors.New("this installation has an interrupted teardown; run ok recover"))
 	}
 	d.report("Installation configured for "+d.target+". Run ok up to install Kubernetes.", map[string]string{"target": d.target})
 	return nil
@@ -236,7 +242,7 @@ func (d *installationDriver) up() error {
 		if result == nil || result.AdministratorBinding == nil {
 			return d.run.stop(errors.New("the engine did not report an administrator binding"))
 		}
-		if err := d.run.transferBinding(d.workload, *result.AdministratorBinding); err != nil {
+		if err := d.run.writeBinding(d.workload, *result.AdministratorBinding, true); err != nil {
 			return err
 		}
 		state, err = d.state()

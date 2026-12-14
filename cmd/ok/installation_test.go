@@ -220,6 +220,9 @@ func TestInstallationOrchestratesExistingTargets(t *testing.T) {
 	check(driver.initialize, "init")
 	check(driver.up, "installation-info", "bootstrap", "hosts-plan", "hosts-prepare", "installation-authority",
 		"commission", "init", "authorize", "installation-info", "up")
+	if strings.Contains(out.String(), "--workspace") {
+		t.Fatal("the guided handoff asked the operator to supply an internal workspace")
+	}
 	check(driver.up, "installation-info", "bootstrap", "up")
 	check(driver.status, "installation-info", "lifecycle-status", "lifecycle-status")
 	observed.Workload = "installing"
