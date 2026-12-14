@@ -9,7 +9,9 @@ ok status
 ok down
 ```
 
-`ok init` verifies the version-pinned runtime and saves an owner-only installation configuration. `ok up` shows the existing OKLab plans and asks the responsible operator to confirm each mutating plan. A repeat verifies an existing installation. Use `ok recover` when an operation was interrupted and keep its workspaces and receipts. If OKLab reports an unresolved state, follow its reported recovery step. `ok down` asks for the workload teardown and then the management teardown. The underlying VMs and retained audit evidence remain available.
+`ok init` verifies the version-pinned runtime and saves an owner-only installation configuration. For a fresh guided installation with a compatible runtime, `ok up` presents one plan to the operator acting in both the management administrator and workload operator roles. Review the pinned hosts, audit destination and operations before entering `ok`. If a step needs a reboot, recovery or a changed scope, the CLI presents the separate approval. Operators working in separate roles can use the existing management and workload commands for their own workspaces.
+
+A repeat verifies an existing installation. Use `ok recover` when an operation was interrupted and keep its workspaces and receipts. Recovery needs the original lifecycle result and matching receipts. If OKLab stops at a missing result, preserve the original evidence for reconciliation. `ok down` asks for the workload teardown and then the management teardown. The underlying VMs and retained audit evidence remain available.
 
 For repeatable setup, save the following as a private JSON file and run `ok init --file installation.json`. Replace the addresses, exact Linux hostnames and independently verified fingerprints. Set a host's `reboot` field to true to let OKLab include a required reboot in its host preparation plan. `destroy_without_backup` explicitly selects the existing teardown policy for this fresh installation. Review the data-loss warning in the later teardown plan before giving approval.
 
