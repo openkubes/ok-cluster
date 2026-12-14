@@ -246,7 +246,7 @@ RC_VERSION ?=
 RC_COMMIT ?=
 RC_OUT ?= $(SCRIPT_DIR)/../rc-artifacts/$(RC_VERSION)
 RC_WORK ?=
-RC_TARGETS ?= darwin-arm64 linux-amd64
+RC_TARGETS ?= darwin-arm64 linux-amd64 linux-arm64
 
 ok-rc-acceptance: ## Build + verify + smoke-test an RC: make ok-rc-acceptance RC_VERSION=v1.0.1-rc3 RC_COMMIT=<40-hex SHA>
 	@test -n "$(RC_VERSION)" && test -n "$(RC_COMMIT)" || { echo "set RC_VERSION and RC_COMMIT explicitly" >&2; exit 2; }

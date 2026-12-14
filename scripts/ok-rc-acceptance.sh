@@ -19,7 +19,7 @@
 #                the pinned SHA-256
 #   2. tests:    go vet ./cmd/ok, go test ./cmd/ok, tests/release_bundle_test.py,
 #                tests/install_ok_test.py (skipped with --smoke-only)
-#   3. build:    darwin/arm64, darwin/amd64 and linux/amd64 bundles into a new --out; never
+#   3. build:    the requested platform bundles into a new --out; never
 #                overwrites (skipped with --smoke-only, which uses existing ones)
 #   4. verify:   each .tar.gz against its .sha256; release.txt version, platform
 #                and both commits
