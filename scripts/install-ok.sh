@@ -143,6 +143,7 @@ R_CLUSTER=$(field "ok-cluster commit")
 R_LINUX=$(field "ok-linux commit")
 R_BIN=$(field "bin/ok sha256")
 R_CHART=$(field "cilium-1.19.6.tgz sha256")
+R_INSTALLER=$(field "installer index digest")
 [ "$R_PLATFORM" = "$OS/$ARCH" ] || die "release.txt platform '$R_PLATFORM' is not $OS/$ARCH"
 [ "$NAME" = "ok-$R_VERSION-$OS-$ARCH" ] || die "release.txt version '$R_VERSION' does not match $NAME"
 [ "$(sha256 "$OKBIN")" = "$R_BIN" ] || die "ok binary does not match release.txt"
@@ -200,5 +201,9 @@ esac
 say ""
 say "Next:"
 say "  ok version"
-say "  ok config init      (verifies this bundle and saves your management kubeconfig path)"
+if printf '%s\n' "$R_INSTALLER" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
+  say "  ok init             (configure your BYOH installation and verify the runtime)"
+else
+  say "  ok config init      (verifies this bundle and saves your management kubeconfig path)"
+fi
 say "  ok up"
