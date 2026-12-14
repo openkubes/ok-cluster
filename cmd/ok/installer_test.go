@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestInstallerHelpAndPinnedReferences(t *testing.T) {
@@ -20,7 +21,7 @@ func TestInstallerHelpAndPinnedReferences(t *testing.T) {
 	}
 }
 
-func TestInstallerProductionBuildTrustsNoKeyYet(t *testing.T) {
+func TestInstallerV110ProductionBuildTrustsAnOwnerKey(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	var out, errOut bytes.Buffer
 	err := run([]string{"installer", "pull", "oci-layout:/nonexistent@sha256:" + strings.Repeat("0", 64)}, &out, &errOut)
@@ -28,8 +29,15 @@ func TestInstallerProductionBuildTrustsNoKeyYet(t *testing.T) {
 		t.Fatal("pull from a missing layout succeeded")
 	}
 	root, err := installerTrustRoot()
-	if err != nil || len(root.Keys) != 0 {
-		t.Fatalf("production trust root must be empty until a signing key is approved: %v %+v", err, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if root.Threshold != 1 || len(root.Keys) != 1 {
+		t.Fatal("v1.1.0 requires one trusted owner release key with threshold 1")
+	}
+	key := root.Keys[0]
+	if key.Revoked || key.NotAfter.Sub(key.NotBefore) != 365*24*time.Hour {
+		t.Fatal("v1.1.0 requires an unrevoked owner key valid for 365 days")
 	}
 }
 

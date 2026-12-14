@@ -1,5 +1,14 @@
 {
   "format": "ok-installer-trust-root/v1",
-  "threshold": 0,
-  "keys": []
+  "threshold": 1,
+  "keys": [
+    {
+      "keyid": "ec0731868f9e1732c4e6d3471f73aabc369cf3200eb7a68aa12ba011f617f59b",
+      "algorithm": "ed25519",
+      "publicKey": "lFaYZ8UA7Q042499JQkAO0q1vARwcy7b3jcgC8evgBs=",
+      "notBefore": "2026-12-14T17:03:45Z",
+      "notAfter": "2027-12-14T17:03:45Z",
+      "revoked": false
+    }
+  ]
 }
