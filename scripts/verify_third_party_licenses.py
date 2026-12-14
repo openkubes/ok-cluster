@@ -9,7 +9,7 @@ from pathlib import Path
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-PLATFORMS = ("darwin/arm64", "darwin/amd64", "linux/amd64")
+PLATFORMS = ("darwin/arm64", "darwin/amd64", "linux/amd64", "linux/arm64")
 
 
 def sha256(data):

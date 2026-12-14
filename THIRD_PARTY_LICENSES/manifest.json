@@ -198,7 +198,8 @@
   "package_inventory_sha256": {
     "darwin/amd64": "94b97c0d909c674acc7d60015d073a1ff038aa6c147c94b1b1af126a40a79f21",
     "darwin/arm64": "94b97c0d909c674acc7d60015d073a1ff038aa6c147c94b1b1af126a40a79f21",
-    "linux/amd64": "94b97c0d909c674acc7d60015d073a1ff038aa6c147c94b1b1af126a40a79f21"
+    "linux/amd64": "94b97c0d909c674acc7d60015d073a1ff038aa6c147c94b1b1af126a40a79f21",
+    "linux/arm64": "94b97c0d909c674acc7d60015d073a1ff038aa6c147c94b1b1af126a40a79f21"
   },
   "schema": 1
 }

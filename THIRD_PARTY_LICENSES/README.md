@@ -1,7 +1,7 @@
 # OpenKubes CLI third-party attributions
 
-This collection accompanies `./cmd/ok` for darwin/arm64, darwin/amd64 and
-linux/amd64 with CGO disabled. It preserves all 33 LICENSE and NOTICE files
+This collection accompanies `./cmd/ok` for darwin/arm64, darwin/amd64,
+linux/amd64 and linux/arm64 with CGO disabled. It preserves all 33 LICENSE and NOTICE files
 from the pre-generated `third-party-licenses` collection byte for byte,
 including OpenKubes' own license and the separately licensed Kubernetes Go
 forks. Paths identify the package scopes used by the original collection;
@@ -39,5 +39,5 @@ CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 GOPROXY=off GOSUMDB=off GOWORK=off \
   -f '{{if and .Module (not .Module.Main)}}{{.ImportPath}} {{.Module.Path}} {{.Module.Version}}{{end}}' ./cmd/ok
 ```
 
-Repeat for darwin/amd64 and linux/amd64. The current inventories are identical;
+Repeat for darwin/amd64, linux/amd64 and linux/arm64. The current inventories are identical;
 each platform is checked independently to detect future build-tag differences.
