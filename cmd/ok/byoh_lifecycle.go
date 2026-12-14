@@ -36,7 +36,7 @@ const byohUsage = `usage: ok <command> [--workspace /abs/<workspace>] [--release
   ok down                                    remove the workspace's installation (make destroy)
  management workspace:
   ok hosts plan | ok hosts prepare           verify declared hosts / confirm reboots and draft inventories
-  ok commission                              once: reservation authority and lifecycle slot
+  ok commission                              initialize or append the reservation authority
   ok authorize --workload /abs/workload      seal the administrator binding of one workload
  workload workspace:
   ok kubeconfig                              verify workload TLS and export a private kubeconfig
