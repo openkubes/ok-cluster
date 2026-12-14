@@ -190,6 +190,26 @@ func TestByohUpRunsTheWorkloadDay0SequenceInTheWorkspace(t *testing.T) {
 	}
 }
 
+func TestByohUpFromRequiresExplicitDistinctDevelopmentDigests(t *testing.T) {
+	from := "sha256:" + strings.Repeat("a", 64)
+	to := "sha256:" + strings.Repeat("b", 64)
+	base := []string{"--workspace", "/lab/workload", "--release", to}
+	for _, args := range [][]string{
+		append(append([]string{}, base...), "--from", from),
+		append(append([]string{}, base...), "--dev", "/lab/runtime", "--from", "not-a-digest"),
+		append(append([]string{}, base...), "--dev", "/lab/runtime", "--from", to),
+	} {
+		if _, err := parseByohFlags("ok up", args, io.Discard, false); err == nil {
+			t.Errorf("accepted invalid recovery arguments %v", args)
+		}
+	}
+	args := append(base, "--dev", "/lab/runtime", "--from", from)
+	got, err := parseByohFlags("ok up", args, io.Discard, false)
+	if err != nil || got.from != from || got.release != to {
+		t.Fatalf("unexpected development recovery flags: %+v, %v", got, err)
+	}
+}
+
 func TestByohStartsNothingForAnIncompleteRuntime(t *testing.T) {
 	digest := installByohRelease(t, false)
 	ws := workspace(t, "workload")

@@ -48,6 +48,8 @@ const byohUsage = `usage: ok <command> [--workspace /abs/<workspace>] [--release
 
 Development lab only: add --dev /abs/runtime --release sha256:<tree-digest>
 to every lifecycle command. A system-administered isolated lab session is required.
+Use ok up --from sha256:<original-dev-tree> with a compatible fixed runtime
+to continue the original active workload provisioning claim.
 
 The workspace defaults to the current directory. Release, topology and
 workspace kind are taken from the initialized workspace and confirmed by the
@@ -125,8 +127,8 @@ func startByohLaunch(launch installerrelease.Launch, dir string, stdin io.Reader
 }
 
 type byohFlags struct {
-	topology, release, workspace, management, workload, dev string
-	verbose, debug, json                                    bool
+	topology, release, workspace, management, workload, dev, from string
+	verbose, debug, json                                          bool
 }
 
 func parseByohFlags(name string, args []string, stderr io.Writer, withManagement bool, withWorkload ...bool) (byohFlags, error) {
@@ -137,6 +139,9 @@ func parseByohFlags(name string, args []string, stderr io.Writer, withManagement
 	flags.StringVar(&f.dev, "dev", "", "unsigned runtime directory in the isolated lab session")
 	flags.StringVar(&f.release, "release", "", "installed release digest sha256:<64 hex>")
 	flags.StringVar(&f.workspace, "workspace", "", "absolute workspace directory")
+	if name == "ok up" {
+		flags.StringVar(&f.from, "from", "", "original development tree digest of an active provisioning claim")
+	}
 	flags.BoolVar(&f.verbose, "verbose", false, "add INFO events and technical details")
 	flags.BoolVar(&f.debug, "debug", false, "add DEBUG events and technical log excerpts")
 	flags.BoolVar(&f.json, "json", false, "NDJSON events only on stdout (ok-lifecycle/v1 and ok-cli-event/v1)")
@@ -164,6 +169,9 @@ func parseByohFlags(name string, args []string, stderr io.Writer, withManagement
 	}
 	if hasFlag(args, "--dev") && (f.dev == "" || f.release == "") {
 		return f, fmt.Errorf("--dev requires an absolute runtime and its SHA-256 tree digest in --release")
+	}
+	if hasFlag(args, "--from") && (f.dev == "" || !releaseDigest.MatchString(f.from) || f.from == f.release) {
+		return f, errors.New("--from requires --dev and a distinct original development tree digest")
 	}
 	for _, p := range []string{f.workspace, f.management, f.workload, f.dev} {
 		if p != "" && (!byohPath.MatchString(p) || filepath.Clean(p) != p) {
@@ -875,6 +883,19 @@ func runByohUpWith(args []string, stdin io.Reader, stdout, stderr io.Writer, sta
 		return err
 	}
 	defer run.close()
+	if f.from != "" {
+		launch, err := run.prepare(nil)
+		if err != nil {
+			return err
+		}
+		if err := outsideRelease(f.workspace, launch.Dir); err != nil {
+			return run.stop(err)
+		}
+		launch.Args = []string{"--no-print-directory", "-f", filepath.Join(launch.Dir, "oklab", "Makefile"),
+			"up-from-development", "ORIGINAL_RELEASE=" + f.from}
+		_, err = run.engine(launch, f.workspace, "up", "Workload provisioning recovery", false)
+		return err
+	}
 	kind, err := run.resolve(&f)
 	if err != nil {
 		return err
