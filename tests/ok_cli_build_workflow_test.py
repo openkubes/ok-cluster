@@ -104,13 +104,24 @@ class WorkflowPolicyTest(unittest.TestCase):
         for version, release, attest, accepted in cases:
             with self.subTest(version=version, release=release, attest=attest):
                 result = run_step(script, {"INPUT_VERSION": version, "INPUT_COMMIT": commit,
-                                           "INPUT_RELEASE": release, "INPUT_ATTEST": attest})
+                                           "INPUT_RELEASE": release, "INPUT_ATTEST": attest,
+                                           "OK_INSTALLER_BUILD_DIGEST": "sha256:" + "b" * 64 if release == "true" else ""})
                 self.assertEqual(result.returncode == 0, accepted, result.stderr)
                 if attest == "true" and release == "false":
                     self.assertIn("only allowed for official builds", result.stderr)
         result = run_step(script, {"INPUT_VERSION": "v1.0.1-rc3", "INPUT_COMMIT": "abc",
                                    "INPUT_RELEASE": "false", "INPUT_ATTEST": "false"})
         self.assertNotEqual(result.returncode, 0)
+
+    def test_official_build_requires_a_runtime_index_digest(self):
+        script = step("bind", "Validate inputs")["run"]
+        for digest in ("", "sha256:invalid"):
+            with self.subTest(digest=digest):
+                result = run_step(script, {"INPUT_VERSION": "v1.1.1", "INPUT_COMMIT": "a" * 40,
+                                           "INPUT_RELEASE": "true", "INPUT_ATTEST": "false",
+                                           "OK_INSTALLER_BUILD_DIGEST": digest})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("approved installer sha256 index digest", result.stderr)
 
     def test_environment_gate_fails_closed(self):
         script = step("attest-gate", "Require reviewers")["run"]
@@ -137,7 +148,8 @@ class WorkflowPolicyTest(unittest.TestCase):
     def test_build_reuses_make_targets_with_pinned_go(self):
         build = JOBS["build"]
         self.assertEqual({(i["runner"], i["target"]) for i in build["strategy"]["matrix"]["include"]},
-                         {("macos-15", "darwin-arm64"), ("macos-15-intel", "darwin-amd64"), ("ubuntu-24.04", "linux-amd64")})
+                         {("macos-15", "darwin-arm64"), ("macos-15-intel", "darwin-amd64"), ("ubuntu-24.04", "linux-amd64"),
+                          ("ubuntu-24.04-arm", "linux-arm64")})
         go = next(s for s in build["steps"] if s.get("uses", "").startswith("actions/setup-go@"))
         self.assertEqual((go["with"]["go-version"], go["with"]["cache"]), ("1.24.13", False))
         accept = step("build", "Source, tests")["run"]

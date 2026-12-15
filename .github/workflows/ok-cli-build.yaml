@@ -164,6 +164,8 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
         run: |
           set -euo pipefail
+          TMPDIR="$(cd "$RUNNER_TEMP" && pwd -P)"
+          export TMPDIR
           common=(OK_LINUX_PATH="$GITHUB_WORKSPACE/ok-linux" CILIUM_CHART="$RUNNER_TEMP/cilium-1.19.6.tgz"
                   RC_TARGETS="$TARGET" RC_WORK="$RUNNER_TEMP/work")
           if [ "$INPUT_RELEASE" = true ]; then
