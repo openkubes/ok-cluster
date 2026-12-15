@@ -61,7 +61,7 @@ class RCAcceptanceTest(unittest.TestCase):
             "missing ok-linux": (["--commit", commit], "ok-linux checkout not found", {"--ok-linux": str(self.temp / "no-ok-linux")}),
             "out inside the checkout": (["--commit", commit], "outside ok-cluster", {"--out": str(ROOT / "rc-test-out")}),
             "unknown argument": (["--commit", commit, "--bogus"], "unknown argument", {}),
-            "unknown target": (["--commit", commit, "--targets", "windows-amd64"], "--targets accepts", {}),
+            "unknown target": (["--commit", commit, "--targets", "windows-amd64"], "unsupported --targets entry: windows-amd64", {}),
             "duplicate target": (["--commit", commit, "--targets", "linux-amd64 linux-amd64"], "twice", {}),
         }
         for label, (args, message, override) in cases.items():
