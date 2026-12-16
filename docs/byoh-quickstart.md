@@ -1,6 +1,6 @@
 # BYOH quickstart
 
-Use this guide on macOS ARM64 or Linux AMD64/ARM64 with OpenSSH and `jq` on `PATH`. Prepare one Ubuntu management VM, one control-plane VM and one worker VM. Obtain root SSH access and independently verified ED25519 SHA-256 fingerprints for each host. For a signed installation keep audit archives on a Linux host outside the management and workload VMs. On a separate Linux operator host with systemd and root SSH to localhost, run `ok init --audit-local` to keep the archive at `/srv/okx-audit` on the operator host. Otherwise enter a reachable existing Linux collector in the wizard. In both cases provide the collector's independently verified SSH fingerprint. The same collector can serve multiple workloads.
+Use this guide on macOS ARM64 or Linux AMD64/ARM64 with OpenSSH and `jq` on `PATH`. Prepare one Ubuntu AMD64 management VM, one control-plane VM and one worker VM. Obtain root SSH access and independently verified ED25519 SHA-256 fingerprints for each host. For a signed installation keep audit archives on a Linux host outside the management and workload VMs. On a separate Linux operator host with systemd and root SSH to localhost, run `ok init --audit-local` to keep the archive at `/srv/okx-audit` on the operator host. Otherwise enter a reachable existing Linux collector in the wizard. In both cases provide the collector's independently verified SSH fingerprint. The same collector can serve multiple workloads.
 
 ## Install or upgrade the CLI
 
@@ -46,3 +46,5 @@ ok status --cluster second
 ```
 
 Exports create a new private file. The named teardown requires your approval for the selected cluster and its recorded backup policy. Use `ok status --cluster <first-name>` to verify the other workload after removal.
+
+After all workloads are removed, use `ok down --cluster management` to review and authorize management teardown separately.

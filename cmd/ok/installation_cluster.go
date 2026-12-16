@@ -53,7 +53,7 @@ func (d *installationDriver) selectWorkload(name string) (string, error) {
 func runNamedInstallationCommand(ctx context.Context, action string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	flags := flag.NewFlagSet("ok "+action, flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	name := flags.String("cluster", "", "workload name or management for status and kubeconfig")
+	name := flags.String("cluster", "", "workload name or management")
 	output := ""
 	if action == "kubeconfig" {
 		flags.StringVar(&output, "output", "", "write to a new private file")
@@ -68,7 +68,7 @@ func runNamedInstallationCommand(ctx context.Context, action string, args []stri
 	if flags.NArg() != 0 || !validInstallationCluster(*name) {
 		return fmt.Errorf("use ok %s --cluster <name>", action)
 	}
-	if *name == "management" && action != "status" && action != "kubeconfig" {
+	if *name == "management" && action == "up" {
 		return errors.New("select a workload name for this operation")
 	}
 	path, err := installationProfilePath()
@@ -105,9 +105,9 @@ func runNamedInstallationCommand(ctx context.Context, action string, args []stri
 	case "up":
 		return d.targetStep(ws, "up", "Install or resume workload "+*name)
 	case "down":
-		return d.targetStep(ws, "destroy", "Tear down workload "+*name)
+		return d.targetStep(ws, "destroy", "Tear down "+*name)
 	case "recover":
-		return d.targetStep(ws, "recover", "Recover workload "+*name)
+		return d.targetStep(ws, "recover", "Recover "+*name)
 	case "kubeconfig":
 		target := filepath.Join(ws, *name+".kubeconfig")
 		if *name == "management" {

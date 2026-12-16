@@ -57,7 +57,7 @@ func routeHelp(arguments []string, stdout io.Writer) bool {
 				return true
 			case "status", "down", "recover", "up":
 				if hasFlag(cmd[1:], "--cluster") || (cmd[0] != "up" && selectedInstallation(cmd[1:])) {
-					fmt.Fprintf(stdout, "Usage: ok %s --cluster <name> [--verbose|--debug|--json]\nSelect a workload in the current BYOH installation. Status also accepts management.\n", cmd[0])
+					fmt.Fprintf(stdout, "Usage: ok %s --cluster <name> [--verbose|--debug|--json]\nSelect a workload in the current BYOH installation. Status, teardown and recovery also accept management.\n", cmd[0])
 					return true
 				}
 			}
