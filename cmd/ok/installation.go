@@ -325,6 +325,9 @@ func initInstallation(ctx context.Context, args []string, stdin io.Reader, stdou
 		p, err = promptInstallationWithDraft(ctx, stdin, stdout, p, func(draftProfile installationProfile) error {
 			return writeInstallationJSON(draft, draftProfile, true)
 		})
+		if errors.Is(err, errWizardInterrupted) || errors.Is(err, io.EOF) {
+			return errors.New("setup interrupted; run ok init to review the saved answers")
+		}
 		if err != nil {
 			return err
 		}

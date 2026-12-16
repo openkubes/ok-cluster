@@ -223,8 +223,8 @@ if [ "$LINK" = 1 ]; then
     say "Previous bundle retained at $old_bundle"
   elif [ -e "$BINDIR/ok" ] || [ -L "$BINDIR/ok" ]; then
     say "Left unchanged: $BINDIR/ok already exists."
-    say "  Run this version directly: $TARGET"
-    say "  or replace the link yourself: ln -sfn $TARGET $BINDIR/ok"
+    say "  Use --upgrade to activate a new bundle over an existing managed link."
+    say "  Preserve a standalone executable under a different name before activation."
   else
     ln -s "$TARGET" "$BINDIR/ok"
     say "Linked $BINDIR/ok -> $TARGET"
