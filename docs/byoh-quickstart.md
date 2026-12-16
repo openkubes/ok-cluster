@@ -25,7 +25,7 @@ ok status
 
 ## Add another cluster
 
-Guided addition requires a runtime that supports it. A CLI-only upgrade keeps existing installations on their bound runtime. Bring two unused hosts with their own verified fingerprints. The existing management and collector are reused. Review each plan for the new hosts, the authority extension, the administrator authorization and the workload installation. Repeating the same add command continues from the saved profile and verifies completed steps.
+Guided addition requires a runtime that supports it. A CLI-only upgrade keeps existing installations on their bound runtime. Bring two unused hosts with their own verified fingerprints. If you reuse a former management VM, verify that its original containers and volumes are gone. Remove Docker and the distribution's containerd and runc packages if they were installed for that management instance, so BYOH can install its pinned runtime. The existing management and collector are reused. Review each plan for the new hosts, the authority extension, the administrator authorization and the workload installation. Repeating the same add command continues from the saved profile and verifies completed steps.
 
 ```sh
 ok cluster add second
