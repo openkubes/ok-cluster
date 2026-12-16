@@ -213,9 +213,11 @@ if [ "$LINK" = 1 ]; then
       die "$BINDIR/ok changed during installation; the verified bundle is available at $TARGET"
     fi
     case "$OS" in
-      Darwin) mv -fh "$activation/ok" "$BINDIR/ok" ;;
-      Linux) mv -fT "$activation/ok" "$BINDIR/ok" ;;
+      darwin) mv -fh "$activation/ok" "$BINDIR/ok" ;;
+      linux) mv -fT "$activation/ok" "$BINDIR/ok" ;;
+      *) die "cannot activate the verified bundle on $OS" ;;
     esac
+    [ "$(readlink "$BINDIR/ok")" = "$TARGET" ] || die "activation did not select the verified bundle"
     rmdir "$activation"
     say "Activated $BINDIR/ok -> $TARGET"
     say "Previous bundle retained at $old_bundle"
