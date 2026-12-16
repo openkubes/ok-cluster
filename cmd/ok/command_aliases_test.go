@@ -54,7 +54,9 @@ func TestProductCommandAliasesHelpAndLegacyCreateSubcommands(t *testing.T) {
 		if err := run([]string{"cluster", "create", subcommand}, &canonical, &bytes.Buffer{}); err != nil {
 			t.Fatal(err)
 		}
-		if canonical.Len() == 0 {t.Fatalf("%s: empty legacy create output", subcommand)}
+		if canonical.Len() == 0 {
+			t.Fatalf("%s: empty legacy create output", subcommand)
+		}
 	}
 }
 
