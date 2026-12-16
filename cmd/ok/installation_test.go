@@ -298,3 +298,30 @@ func TestLocalAuditWizardKeepsCollectorOutsideTheWorkload(t *testing.T) {
 		t.Fatal("accepted the management host identity as the independent collector")
 	}
 }
+
+func TestAdditionResumesOnlyItsPreparedAuthority(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := installationDriver{management: filepath.Join(root, "management"), target: "second"}
+	prep := filepath.Join(d.management, "mgmt", "host-preparation")
+	if err := os.MkdirAll(filepath.Join(prep, "second"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(path, contents string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(prep, path), []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("second/prepared.json", `{"authoritySHA256":"original","inventories":{"second":"verified"}}`)
+	write("append.json", `{"authoritySHA256":"other","inventories":{"second":"verified","third":"foreign"}}`)
+	if ok, err := d.additionPrepared(); err != nil || ok {
+		t.Fatalf("another extension was selected: %v, %v", ok, err)
+	}
+	write("append.json", `{"authoritySHA256":"original","inventories":{"second":"verified"}}`)
+	if ok, err := d.additionPrepared(); err != nil || !ok {
+		t.Fatalf("matching staged extension was not selected: %v, %v", ok, err)
+	}
+}
