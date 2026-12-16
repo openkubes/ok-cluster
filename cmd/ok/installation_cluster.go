@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -201,9 +202,6 @@ func runInstallationAdd(ctx context.Context, args []string, stdin io.Reader, std
 		if err != nil {
 			return err
 		}
-		if err := publishInstallation(addition, p); err != nil {
-			return err
-		}
 	} else if err != nil {
 		return err
 	}
@@ -215,6 +213,20 @@ func runInstallationAdd(ctx context.Context, args []string, stdin io.Reader, std
 		return err
 	}
 	defer d.run.close()
+	launch, err := d.prepare(nil)
+	if err != nil {
+		return err
+	}
+	makefile, err := os.ReadFile(filepath.Join(launch.Dir, "oklab", "Makefile"))
+	if err != nil {
+		return err
+	}
+	if !bytes.Contains(makefile, []byte("installation-authority installation-add:")) {
+		return errors.New("the runtime bound to this installation does not yet support guided workload addition")
+	}
+	if err := publishInstallation(addition, p); err != nil {
+		return err
+	}
 	if err := d.addWorkload(); err != nil {
 		d.run.ui.Info("To continue the same operation, run ok cluster add "+name, nil)
 		return err
