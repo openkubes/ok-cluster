@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -229,4 +230,71 @@ func TestInstallationOrchestratesExistingTargets(t *testing.T) {
 	check(driver.recover, "installation-info", "up")
 	check(driver.down, "installation-info", "destroy", "destroy")
 	check(driver.down, "installation-info")
+}
+
+func TestInstallationWizardRetainsPartialInputs(t *testing.T) {
+	p := testInstallationProfile()
+	draft := filepath.Join(t.TempDir(), "draft.json")
+	input := strings.Join([]string{p.Name, p.Management.APIAddress, "", p.Management.Fingerprint, ""}, "\n")
+	save := func(value installationProfile) error { return writeInstallationJSON(draft, value, true) }
+	if _, err := promptInstallationWithDraft(context.Background(), strings.NewReader(input), io.Discard, installationProfile{}, save); !errors.Is(err, io.EOF) {
+		t.Fatalf("expected interruption, got %v", err)
+	}
+	var saved installationProfile
+	if err := readInstallationJSON(draft, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved.Name != p.Name || saved.Management != p.Management || saved.ControlPlane.Hostname != "" {
+		t.Fatalf("unexpected draft: %+v", saved)
+	}
+	resume := strings.Join([]string{"", "", "", "", p.ControlPlane.Hostname, p.ControlPlane.Address, p.ControlPlane.Fingerprint,
+		p.Worker.Hostname, p.Worker.Address, p.Worker.Fingerprint, p.Collector.SSHHost, p.Collector.Fingerprint, "", "", "yes", "ok", ""}, "\n")
+	if got, err := promptInstallationWithDraft(context.Background(), strings.NewReader(resume), io.Discard, saved, save); err != nil || !sameInstallation(got, p) {
+		t.Fatalf("resumed wizard produced %+v: %v", got, err)
+	}
+}
+
+func TestNamedWorkloadRejectsForeignWorkspace(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := installationDriver{profile: filepath.Join(root, "profile.json"), management: filepath.Join(root, "management")}
+	ws := filepath.Join(root, "second")
+	if err := os.Mkdir(ws, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(ws, "day0.yaml")
+	write := func(management string) {
+		t.Helper()
+		if err := os.WriteFile(config, []byte("kind: workload\nlab: second\nmanagement:\n  workspace: "+management+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(root, "foreign"))
+	if _, err := d.selectWorkload("second"); err == nil {
+		t.Fatal("accepted a workload bound to a different management workspace")
+	}
+	write(d.management)
+	if got, err := d.selectWorkload("second"); err != nil || got != ws {
+		t.Fatalf("could not select the configured workload: %q, %v", got, err)
+	}
+}
+
+func TestLocalAuditWizardKeepsCollectorOutsideTheWorkload(t *testing.T) {
+	p := testInstallationProfile()
+	p.Collector = &installationCollector{SSHHost: "localhost", Path: "/srv/okx-audit"}
+	operatorPin := "SHA256:" + strings.Repeat("D", 43)
+	input := strings.Join([]string{p.Name, p.Management.APIAddress, "", p.Management.Fingerprint,
+		p.ControlPlane.Hostname, p.ControlPlane.Address, p.ControlPlane.Fingerprint,
+		p.Worker.Hostname, p.Worker.Address, p.Worker.Fingerprint,
+		operatorPin, "", "yes", "ok", ""}, "\n")
+	got, err := promptInstallationWithDraft(context.Background(), strings.NewReader(input), io.Discard, p, func(installationProfile) error { return nil })
+	if err != nil || got.Collector.SSHHost != "localhost" || got.Collector.Fingerprint != operatorPin {
+		t.Fatalf("operator audit was not configured: %+v, %v", got.Collector, err)
+	}
+	got.Collector.Fingerprint = got.Management.Fingerprint
+	if err := validateInstallation(got); err == nil {
+		t.Fatal("accepted the management host identity as the independent collector")
+	}
 }

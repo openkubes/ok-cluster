@@ -701,6 +701,15 @@ func runContext(ctx context.Context, arguments []string, stdout, stderr io.Write
 }
 
 func dispatchContext(ctx context.Context, arguments []string, stdout, stderr io.Writer) error {
+	if len(arguments) >= 2 && arguments[0] == "cluster" && arguments[1] == "add" {
+		return runInstallationAdd(ctx, arguments[2:], os.Stdin, stdout, stderr)
+	}
+	if len(arguments) >= 1 && hasFlag(arguments[1:], "--cluster") {
+		switch arguments[0] {
+		case "status", "down", "recover", "up", "kubeconfig":
+			return runNamedInstallationCommand(ctx, arguments[0], arguments[1:], os.Stdin, stdout, stderr)
+		}
+	}
 	if len(arguments) >= 1 && arguments[0] == "up" && routeByoh(arguments[1:]) {
 		return runByohUp(arguments[1:], os.Stdin, stdout, stderr)
 	}

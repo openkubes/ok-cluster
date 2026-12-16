@@ -47,6 +47,10 @@ func publishInstallation(path string, profile installationProfile) error {
 	if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	return writeInstallationJSON(path, profile, false)
+}
+
+func writeInstallationJSON(path string, profile installationProfile, replace bool) error {
 	parent := filepath.Dir(path)
 	tmp, err := os.CreateTemp(parent, ".profile-")
 	if err != nil {
@@ -63,7 +67,12 @@ func publishInstallation(path string, profile installationProfile) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Link(tmp.Name(), path); err != nil {
+	if replace {
+		err = os.Rename(tmp.Name(), path)
+	} else {
+		err = os.Link(tmp.Name(), path)
+	}
+	if err != nil {
 		return fmt.Errorf("publish installation configuration: %w", err)
 	}
 	directory, err := os.Open(parent)

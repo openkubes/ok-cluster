@@ -88,6 +88,13 @@ func runInstallationCommand(ctx context.Context, name string, args []string, std
 	case "recover":
 		return driver.recover()
 	case "down":
+		profiles, err := filepath.Glob(filepath.Join(filepath.Dir(path), "cluster-*.json"))
+		if err != nil {
+			return err
+		}
+		if len(profiles) != 0 {
+			return errors.New("this installation has additional workloads; use ok down --cluster <name> to choose one")
+		}
 		return driver.down()
 	default:
 		return fmt.Errorf("unsupported installation command %q", name)
