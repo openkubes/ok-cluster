@@ -16,6 +16,8 @@ import (
 func TestProductCommandAliasesOnlyRewritePrefixes(t *testing.T) {
 	for _, test := range []struct{ input, want []string }{
 		{[]string{"up"}, []string{"up"}},
+		{[]string{"up", "--cluster", "workload"}, []string{"up", "--cluster", "workload"}},
+		{[]string{"up", "--cluster=workload"}, []string{"up", "--cluster=workload"}},
 		{[]string{"up", "--mode", "operator", "-f", "in.yaml"}, []string{"up", "--mode", "operator", "-f", "in.yaml"}},
 		{[]string{"up", "--mode=convergence", "-f", "in.yaml"}, []string{"up", "--mode=convergence", "-f", "in.yaml"}},
 		{[]string{"up", "-f", "up", "--prepare"}, []string{"cluster", "create", "-f", "up", "--prepare"}},
