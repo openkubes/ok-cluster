@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -172,6 +173,24 @@ func runInstallationAdd(ctx context.Context, args []string, stdin io.Reader, std
 	addition := filepath.Join(dir, "cluster-"+name+".json")
 	p, err := readInstallation(addition)
 	if errors.Is(err, os.ErrNotExist) {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if !strings.HasPrefix(entry.Name(), "cluster-") || !strings.HasSuffix(entry.Name(), ".json") {
+				continue
+			}
+			previous, err := readInstallation(filepath.Join(dir, entry.Name()))
+			if err != nil {
+				return err
+			}
+			if _, err := os.Lstat(filepath.Join(dir, previous.Name, "Makefile")); errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("finish the staged workload first with ok cluster add %s", previous.Name)
+			} else if err != nil {
+				return err
+			}
+		}
 		if !isTerminalReader(stdin) {
 			return errors.New("run ok cluster add in a terminal to enter the new hosts")
 		}
@@ -208,8 +227,14 @@ func (d *installationDriver) addWorkload() error {
 		if err := d.targetStep(d.management, "installation-add", "Stage hosts for "+d.target, "INSTALLATION_PROFILE="+d.profile); err != nil {
 			return err
 		}
-		if err := d.targetStep(d.management, "hosts-prepare", "Prepare the new hosts"); err != nil {
+		prepared, err := d.additionPrepared()
+		if err != nil {
 			return err
+		}
+		if !prepared {
+			if err := d.targetStep(d.management, "hosts-prepare", "Prepare the new hosts"); err != nil {
+				return err
+			}
 		}
 		if err := d.targetStep(d.management, "commission", "Publish the reservation authority extension"); err != nil {
 			return err
@@ -288,4 +313,39 @@ func promptWorkloadAddition(ctx context.Context, stdin io.Reader, stdout io.Writ
 	}
 	p.DestroyWithoutBackup = strings.TrimSpace(answer) == "yes"
 	return p, validateInstallation(p)
+}
+
+// A prepared extension can have an open commission claim. Re-running host
+// preparation would refuse that claim; resume through the commission target.
+func (d *installationDriver) additionPrepared() (bool, error) {
+	prep := filepath.Join(d.management, "mgmt", "host-preparation")
+	var staged, workload struct {
+		AuthoritySHA string            `json:"authoritySHA256"`
+		Inventories  map[string]string `json:"inventories"`
+	}
+	// These are engine receipts. Read only the fields needed to choose the next
+	// operation; the commission and init targets authenticate the whole receipt.
+	for _, item := range []struct {
+		path string
+		data any
+	}{
+		{filepath.Join(prep, "append.json"), &staged},
+		{filepath.Join(prep, d.target, "prepared.json"), &workload},
+	} {
+		if err := trustedInstallationParents(filepath.Dir(item.path)); err != nil {
+			return false, err
+		}
+		content, err := readPrivateInstallationFile(item.path)
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if err := json.Unmarshal(content, item.data); err != nil {
+			return false, err
+		}
+	}
+	inventory := staged.Inventories[d.target]
+	return inventory != "" && inventory == workload.Inventories[d.target] && staged.AuthoritySHA == workload.AuthoritySHA, nil
 }
