@@ -42,9 +42,8 @@ ok kubeconfig --cluster management --output management.kubeconfig
 ok kubeconfig --cluster second --output second.kubeconfig
 kubectl --kubeconfig second.kubeconfig get nodes
 ok down --cluster second
-ok status --cluster second
 ```
 
-Exports create a new private file. The named teardown requires your approval for the selected cluster and its recorded backup policy. Use `ok status --cluster <first-name>` to verify the other workload after removal.
+Exports create a new private file. The named teardown requires your approval for the selected cluster and its recorded backup policy. Wait for the teardown success message, then use `ok status --cluster <first-name>` to verify the other workload. Live workload status requires an installed cluster with active BYOH enrollments.
 
 After all workloads are removed, use `ok down --cluster management` to review and authorize management teardown separately.
