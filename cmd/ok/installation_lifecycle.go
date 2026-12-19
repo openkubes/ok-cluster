@@ -14,6 +14,7 @@ import (
 	"github.com/openkubes/ok-cluster/internal/cliux"
 	"github.com/openkubes/ok-cluster/internal/installerrelease"
 	"github.com/openkubes/ok-cluster/internal/lifecycle"
+	"gopkg.in/yaml.v3"
 )
 
 type installationDriver struct {
@@ -88,6 +89,28 @@ func runInstallationCommand(ctx context.Context, name string, args []string, std
 	case "recover":
 		return driver.recover()
 	case "down":
+		profiles, err := filepath.Glob(filepath.Join(filepath.Dir(path), "cluster-*.json"))
+		if err != nil {
+			return err
+		}
+		if len(profiles) != 0 {
+			return errors.New("this installation has additional workloads; use ok down --cluster <name> to choose one")
+		}
+		declarations, err := readPrivateInstallationFile(filepath.Join(driver.management, "hosts.yaml"))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err == nil {
+			var inputs struct {
+				Workloads map[string]any
+			}
+			if err := yaml.Unmarshal(declarations, &inputs); err != nil {
+				return fmt.Errorf("cannot verify the workload scope: %w", err)
+			}
+			if len(inputs.Workloads) > 1 {
+				return errors.New("this installation declares several workloads; use ok down --cluster <name> to choose one")
+			}
+		}
 		return driver.down()
 	default:
 		return fmt.Errorf("unsupported installation command %q", name)

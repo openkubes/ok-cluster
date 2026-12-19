@@ -21,7 +21,7 @@ import (
 )
 
 const installationFormat = "ok-installation/v1"
-const installationUsage = "usage: ok init [--file installation.json] [--verbose|--debug|--json]"
+const installationUsage = "Usage: ok init [--audit-local | --file installation.json] [--verbose|--debug|--json]"
 
 // Set by the release build from the approved immutable installer index.
 var defaultInstallerDigest string
@@ -142,30 +142,45 @@ func installationProfilePath() (string, error) {
 
 func readInstallation(path string) (installationProfile, error) {
 	var p installationProfile
-	info, err := os.Lstat(path)
-	if err != nil {
+	if err := readInstallationJSON(path, &p); err != nil {
 		return p, err
 	}
+	return p, validateInstallation(p)
+}
+
+func readInstallationJSON(path string, value any) error {
+	raw, err := readPrivateInstallationFile(path)
+	if err != nil {
+		return err
+	}
+	if err := jsonstrict.Decode(raw, value); err != nil {
+		return fmt.Errorf("invalid installation configuration: %w", err)
+	}
+	return nil
+}
+
+func readPrivateInstallationFile(path string) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
 	if !info.Mode().IsRegular() || !privateConfigMode(info) || info.Size() > 64*1024 {
-		return p, errors.New("installation configuration must be a private regular file up to 64 KiB")
+		return nil, errors.New("installation configuration must be a private regular file up to 64 KiB")
 	}
 	file, err := os.Open(path)
 	if err != nil {
-		return p, err
+		return nil, err
 	}
 	defer file.Close()
 	current, err := file.Stat()
 	if err != nil || !os.SameFile(info, current) {
-		return p, errors.New("installation configuration changed while opening")
+		return nil, errors.New("installation configuration changed while opening")
 	}
 	raw, err := io.ReadAll(io.LimitReader(file, 64*1024+1))
 	if err != nil || len(raw) > 64*1024 {
-		return p, errors.New("cannot read installation configuration")
+		return nil, errors.New("cannot read installation configuration")
 	}
-	if err := jsonstrict.Decode(raw, &p); err != nil {
-		return p, fmt.Errorf("invalid installation configuration: %w", err)
-	}
-	return p, validateInstallation(p)
+	return raw, nil
 }
 
 func sameInstallation(a, b installationProfile) bool {
@@ -241,6 +256,7 @@ func initInstallation(ctx context.Context, args []string, stdin io.Reader, stdou
 	flags := flag.NewFlagSet("ok init", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	input := flags.String("file", "", "private JSON installation configuration")
+	localAudit := flags.Bool("audit-local", false, "use this Linux operator host as the audit collector")
 	prefs := byohFlags{}
 	flags.BoolVar(&prefs.verbose, "verbose", false, "show additional progress")
 	flags.BoolVar(&prefs.debug, "debug", false, "show technical progress")
@@ -249,8 +265,11 @@ func initInstallation(ctx context.Context, args []string, stdin io.Reader, stdou
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	if flags.NArg() != 0 || (hasFlag(args, "--file") && *input == "") {
+	if flags.NArg() != 0 || (hasFlag(args, "--file") && *input == "") || (*localAudit && *input != "") {
 		return errors.New(installationUsage)
+	}
+	if *localAudit && runtime.GOOS != "linux" {
+		return errors.New("local audit uses the Linux operator host; on this platform use a reachable Linux audit collector")
 	}
 	path, err := installationProfilePath()
 	if err != nil {
@@ -259,44 +278,18 @@ func initInstallation(ctx context.Context, args []string, stdin io.Reader, stdou
 	if err := cleanPath(path); err != nil {
 		return err
 	}
-	current, err := readInstallation(path)
-	existing := err == nil
-	if !existing && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	p := current
-	switch {
-	case *input != "":
-		p, err = readInstallation(*input)
+	var requested installationProfile
+	if *input != "" {
+		requested, err = readInstallation(*input)
 		if err != nil {
 			return err
 		}
-		if p.DevelopmentRuntime == "" && p.Release != "" {
+		if requested.DevelopmentRuntime == "" && requested.Release != "" {
 			return errors.New("omit release in the input file to use the signed release selected by this CLI")
 		}
-		if existing && p.DevelopmentRuntime == "" {
-			p.Release = current.Release
-		}
-	case !existing:
-		if !isTerminalReader(stdin) || prefs.json {
-			return errors.New(installationUsage + "\nRun in a terminal or supply --file.")
-		}
-		p, err = promptInstallation(ctx, stdin, stdout)
-		if err != nil {
-			return err
-		}
-	}
-	if p.Release == "" {
-		p.Release = defaultInstallerDigest
-	}
-	if existing && !sameInstallation(p, current) {
-		return errors.New("a different installation is already configured")
-	}
-	if err := ctx.Err(); err != nil {
-		return err
 	}
 	dir := filepath.Dir(path)
-	if err := prepareInstallationDirectory(dir, p.DevelopmentRuntime); err != nil {
+	if err := prepareInstallationDirectory(dir, requested.DevelopmentRuntime); err != nil {
 		return err
 	}
 	unlock, err := lockInstallation(dir)
@@ -304,8 +297,66 @@ func initInstallation(ctx context.Context, args []string, stdin io.Reader, stdou
 		return err
 	}
 	defer unlock()
-	if err := ensureInstallationRuntime(p, stdout, prefs.json, nil); err != nil {
+	current, err := readInstallation(path)
+	existing := err == nil
+	if !existing && !errors.Is(err, os.ErrNotExist) {
 		return err
+	}
+	p := current
+	draft := filepath.Join(dir, "draft.json")
+	switch {
+	case *input != "":
+		p = requested
+		if existing && p.DevelopmentRuntime == "" {
+			p.Release = current.Release
+		}
+	case !existing:
+		if !isTerminalReader(stdin) || prefs.json {
+			return errors.New(installationUsage + "\nRun in a terminal or supply --file.")
+		}
+		if err := readInstallationJSON(draft, &p); err == nil {
+			fmt.Fprintln(stdout, "Resuming installation setup. Review the saved defaults or enter a new value.")
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if *localAudit && (p.Collector == nil || p.Collector.SSHHost != "localhost") {
+			p.Collector = &installationCollector{SSHHost: "localhost", Path: "/srv/okx-audit"}
+		}
+		p, err = promptInstallationWithDraft(ctx, stdin, stdout, p, func(draftProfile installationProfile) error {
+			return writeInstallationJSON(draft, draftProfile, true)
+		})
+		if errors.Is(err, errWizardInterrupted) || errors.Is(err, io.EOF) {
+			return errors.New("setup interrupted; run ok init to review the saved answers")
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if *localAudit && (p.Collector == nil || p.Collector.SSHHost != "localhost") {
+		return errors.New("the saved installation uses a different audit collector")
+	}
+	if p.Release == "" {
+		p.Release = defaultInstallerDigest
+	}
+	if !releaseDigest.MatchString(p.Release) {
+		return errors.New("this OK CLI build has no approved installer index for automatic installation")
+	}
+	if existing && !sameInstallation(p, current) {
+		return errors.New("a different installation is already configured")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// Save the reviewed inputs before any download or runtime invocation. A
+	// failed or interrupted verification leaves the same inputs for ok init.
+	if err := publishInstallation(path, p); err != nil {
+		return err
+	}
+	if err := os.Remove(draft); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := ensureInstallationRuntime(p, stdout, prefs.json, nil); err != nil {
+		return fmt.Errorf("%w; run ok init to continue with the saved configuration", err)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -316,9 +367,6 @@ func initInstallation(ctx context.Context, args []string, stdin io.Reader, stdou
 	}
 	defer driver.run.close()
 	if _, err := driver.prepare(nil); err != nil {
-		return err
-	}
-	if err := publishInstallation(path, p); err != nil {
 		return err
 	}
 	return driver.initialize()

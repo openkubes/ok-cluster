@@ -2,7 +2,7 @@
 # Install an OpenKubes CLI release bundle for the current user (OK-228).
 #
 #   sh install-ok.sh --archive ok-<version>-<os>-<arch>.tar.gz --sha256 <expected>
-#                    [--prefix DIR] [--bin-dir DIR] [--link]
+#                    [--prefix DIR] [--bin-dir DIR] [--link | --upgrade]
 #
 # 1. The archive's SHA-256 must equal --sha256, a value you obtained
 #    independently (not the .sha256 file shipped next to the archive). Nothing
@@ -19,7 +19,7 @@
 #    never overwritten, the archive is never modified, no root is needed, no
 #    shell startup file is edited and nothing else is downloaded or installed.
 # 5. --link creates <bin-dir>/ok -> the bundle's ok, only if <bin-dir>/ok does
-#    not exist yet. Without --link the command to create it is printed.
+#    not exist yet. --upgrade replaces a link to a previous bundle in this prefix.
 #
 # Defaults: --prefix ~/.local/share/ok, --bin-dir ~/.local/bin.
 set -eu
@@ -34,7 +34,7 @@ usage() {
   exit 2
 }
 
-ARCHIVE="" EXPECTED="" PREFIX="" BINDIR="" LINK=0
+ARCHIVE="" EXPECTED="" PREFIX="" BINDIR="" LINK=0 UPGRADE=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --archive) [ $# -ge 2 ] || usage; ARCHIVE=$2; shift 2 ;;
@@ -46,6 +46,7 @@ while [ $# -gt 0 ]; do
     --bin-dir) [ $# -ge 2 ] || usage; BINDIR=$2; shift 2 ;;
     --bin-dir=*) BINDIR=${1#*=}; shift ;;
     --link) LINK=1; shift ;;
+    --upgrade) LINK=1; UPGRADE=1; shift ;;
     -h|--help) usage ;;
     *) die "unknown argument: $1 (see --help)" ;;
   esac
@@ -159,6 +160,28 @@ for pair in "ok-cluster:$R_CLUSTER" "ok-linux:$R_LINUX"; do
 done
 say "Bundle verified: $R_VERSION, ok-cluster $R_CLUSTER, ok-linux $R_LINUX"
 
+# Detect activation conflicts before publishing the verified bundle. Never run
+# the old executable to discover what it is.
+OLD_TARGET=""
+if [ "$UPGRADE" = 1 ]; then
+  mkdir -p "$BINDIR"
+  [ -d "$BINDIR" ] && [ ! -L "$BINDIR" ] &&
+    [ -n "$(find "$BINDIR" -prune -user "$(id -un)" ! -perm -020 ! -perm -002 -print)" ] ||
+    die "$BINDIR must be an operator-owned directory writable only by its owner"
+  if [ -e "$BINDIR/ok" ] || [ -L "$BINDIR/ok" ]; then
+    [ -L "$BINDIR/ok" ] || die "$BINDIR/ok is a standalone binary. Preserve it under a different name, then repeat --upgrade."
+    OLD_TARGET=$(readlink "$BINDIR/ok")
+    case "$OLD_TARGET" in
+      "$PREFIX"/ok-*"-$OS-$ARCH"/ok-cluster/.tools/bin/ok)
+        old_bundle=${OLD_TARGET%/ok-cluster/.tools/bin/ok}
+        [ "$(dirname "$old_bundle")" = "$PREFIX" ] && [ ! -L "$old_bundle" ] &&
+          [ -f "$old_bundle/release.txt" ] && [ -f "$OLD_TARGET" ] && [ ! -L "$OLD_TARGET" ] ||
+          die "$BINDIR/ok does not refer to an installed OpenKubes bundle in $PREFIX" ;;
+      *) die "$BINDIR/ok points outside the managed OpenKubes bundle layout. Preserve that link before retrying." ;;
+    esac
+  fi
+fi
+
 # 4. Install. A plain `mv "$B" "$DEST"` is not no-replace: if $DEST appeared in
 #    the meantime as a directory (or a symlink to one) mv would move the bundle
 #    inside it, and a rename can replace a file. Instead, claim $DEST with
@@ -178,13 +201,30 @@ TARGET=$DEST/ok-cluster/.tools/bin/ok
 say "Installed $DEST"
 say "Archive left unchanged: $ARCHIVE"
 
-# 5. PATH: never overwrite, never edit shell files.
+# 5. Activate a verified bundle and report PATH conflicts.
 if [ "$LINK" = 1 ]; then
   mkdir -p "$BINDIR"
-  if [ -e "$BINDIR/ok" ] || [ -L "$BINDIR/ok" ]; then
+  if [ -n "$OLD_TARGET" ]; then
+    activation=$(mktemp -d "$BINDIR/.ok-activate.XXXXXX") || die "cannot stage activation"
+    ln -s "$TARGET" "$activation/ok"
+    if [ ! -L "$BINDIR/ok" ] || [ "$(readlink "$BINDIR/ok")" != "$OLD_TARGET" ]; then
+      rm "$activation/ok"
+      rmdir "$activation"
+      die "$BINDIR/ok changed during installation; the verified bundle is available at $TARGET"
+    fi
+    case "$OS" in
+      darwin) mv -fh "$activation/ok" "$BINDIR/ok" ;;
+      linux) mv -fT "$activation/ok" "$BINDIR/ok" ;;
+      *) die "cannot activate the verified bundle on $OS" ;;
+    esac
+    [ "$(readlink "$BINDIR/ok")" = "$TARGET" ] || die "activation did not select the verified bundle"
+    rmdir "$activation"
+    say "Activated $BINDIR/ok -> $TARGET"
+    say "Previous bundle retained at $old_bundle"
+  elif [ -e "$BINDIR/ok" ] || [ -L "$BINDIR/ok" ]; then
     say "Left unchanged: $BINDIR/ok already exists."
-    say "  Run this version directly: $TARGET"
-    say "  or replace the link yourself: ln -sfn $TARGET $BINDIR/ok"
+    say "  Use --upgrade to activate a new bundle over an existing managed link."
+    say "  Preserve a standalone executable under a different name before activation."
   else
     ln -s "$TARGET" "$BINDIR/ok"
     say "Linked $BINDIR/ok -> $TARGET"
@@ -198,6 +238,10 @@ case ":${PATH:-}:" in
   *) say "$BINDIR is not on your PATH; add it in your shell profile yourself, e.g.:"
      say "  export PATH=\"$BINDIR:\$PATH\"" ;;
 esac
+resolved=$(command -v ok || true)
+if [ -n "$resolved" ] && [ "$resolved" != "$BINDIR/ok" ] && [ "$resolved" != "$TARGET" ]; then
+  say "PATH resolves ok to $resolved before the installed CLI. Put $BINDIR first on PATH and restart your shell."
+fi
 say ""
 say "Next:"
 say "  ok version"

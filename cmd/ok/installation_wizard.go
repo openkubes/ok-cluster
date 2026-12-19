@@ -9,7 +9,16 @@ import (
 )
 
 func promptInstallation(ctx context.Context, stdin io.Reader, stdout io.Writer) (installationProfile, error) {
-	p := installationProfile{Format: installationFormat, Collector: &installationCollector{}}
+	return promptInstallationWithDraft(ctx, stdin, stdout, installationProfile{}, func(installationProfile) error { return nil })
+}
+
+func promptInstallationWithDraft(ctx context.Context, stdin io.Reader, stdout io.Writer, p installationProfile,
+	save func(installationProfile) error) (installationProfile, error) {
+	p.Format, p.Release, p.DevelopmentRuntime = installationFormat, "", ""
+	if p.Collector == nil {
+		p.Collector = &installationCollector{}
+	}
+	localAudit := p.Collector.SSHHost == "localhost"
 	in := newLineReader(stdin)
 	fmt.Fprintln(stdout, "Prepare an OpenKubes installation with one management VM, one control-plane VM and one worker VM.")
 	fmt.Fprintln(stdout, "Have root SSH access and the ED25519 SHA-256 fingerprints from each host's console or administrator.")
@@ -31,8 +40,17 @@ func promptInstallation(ctx context.Context, stdin io.Reader, stdout io.Writer) 
 		{"Audit collector SSH fingerprint", "", &p.Collector.Fingerprint},
 		{"Audit archive directory", "/srv/okx-audit", &p.Collector.Path},
 	} {
+		if localAudit && field.value == &p.Collector.SSHHost {
+			fmt.Fprintln(stdout, "Audit will be archived on this Linux operator host under /srv/okx-audit. Root SSH to localhost is required.")
+			continue
+		}
+		if localAudit && field.value == &p.Collector.Path {
+			continue
+		}
 		fallback := field.fallback
-		if fallback == "@management-api" {
+		if *field.value != "" {
+			fallback = *field.value
+		} else if fallback == "@management-api" {
 			fallback = p.Management.APIAddress
 		}
 		if fallback != "" {
@@ -48,18 +66,31 @@ func promptInstallation(ctx context.Context, stdin io.Reader, stdout io.Writer) 
 		if *field.value == "" {
 			*field.value = fallback
 		}
+		if err := save(p); err != nil {
+			return p, err
+		}
 	}
-	fmt.Fprint(stdout, "Allow OKLab to request a reboot of the two unused workload hosts if required? [no]: ")
+	rebootDefault := "no"
+	if p.ControlPlane.Reboot && p.Worker.Reboot {
+		rebootDefault = "yes"
+	}
+	fmt.Fprintf(stdout, "Allow OKLab to request a reboot of the two unused workload hosts if required? [%s]: ", rebootDefault)
 	answer, err := in.read(ctx)
 	if err != nil {
 		return p, err
 	}
-	switch strings.TrimSpace(answer) {
-	case "yes":
-		p.ControlPlane.Reboot, p.Worker.Reboot = true, true
-	case "", "no":
+	reboot := strings.TrimSpace(answer)
+	if reboot == "" {
+		reboot = rebootDefault
+	}
+	switch reboot {
+	case "yes", "no":
+		p.ControlPlane.Reboot, p.Worker.Reboot = reboot == "yes", reboot == "yes"
 	default:
 		return p, errors.New("answer yes or no to the reboot question")
+	}
+	if err := save(p); err != nil {
+		return p, err
 	}
 	fmt.Fprintln(stdout, "Teardown deletes the workload. This fresh installation uses the existing teardown plan that warns when there is no recovery backup.")
 	fmt.Fprint(stdout, "Enable teardown without a recovery backup? Type yes to continue: ")

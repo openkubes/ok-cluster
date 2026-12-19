@@ -16,6 +16,8 @@ import (
 func TestProductCommandAliasesOnlyRewritePrefixes(t *testing.T) {
 	for _, test := range []struct{ input, want []string }{
 		{[]string{"up"}, []string{"up"}},
+		{[]string{"up", "--cluster", "workload"}, []string{"up", "--cluster", "workload"}},
+		{[]string{"up", "--cluster=workload"}, []string{"up", "--cluster=workload"}},
 		{[]string{"up", "--mode", "operator", "-f", "in.yaml"}, []string{"up", "--mode", "operator", "-f", "in.yaml"}},
 		{[]string{"up", "--mode=convergence", "-f", "in.yaml"}, []string{"up", "--mode=convergence", "-f", "in.yaml"}},
 		{[]string{"up", "-f", "up", "--prepare"}, []string{"cluster", "create", "-f", "up", "--prepare"}},
@@ -52,7 +54,9 @@ func TestProductCommandAliasesHelpAndLegacyCreateSubcommands(t *testing.T) {
 		if err := run([]string{"cluster", "create", subcommand}, &canonical, &bytes.Buffer{}); err != nil {
 			t.Fatal(err)
 		}
-		if canonical.Len() == 0 {t.Fatalf("%s: empty legacy create output", subcommand)}
+		if canonical.Len() == 0 {
+			t.Fatalf("%s: empty legacy create output", subcommand)
+		}
 	}
 }
 
