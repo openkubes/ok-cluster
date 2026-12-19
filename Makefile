@@ -735,9 +735,9 @@ install-cni: require-cluster kubeconfig
 	else \
 		python3 $(SCRIPT_DIR)/scripts/prepare_cilium_chart.py \
 			--verify-only --cache "$(CILIUM_CHART)"; \
-		python3 $(SCRIPT_DIR)/scripts/check_cilium_release.py --kubeconfig "$(GUEST_KUBECONFIG)"; \
 		CLUSTER_CP_IP=$$(kubectl --kubeconfig $(GUEST_KUBECONFIG) get nodes -l node-role.kubernetes.io/control-plane -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}'); \
 		echo "  Control plane IP: $$CLUSTER_CP_IP"; \
+		python3 $(SCRIPT_DIR)/scripts/check_cilium_release.py --kubeconfig "$(GUEST_KUBECONFIG)" --service-host "$$CLUSTER_CP_IP"; \
 		helm upgrade --install cilium "$(CILIUM_CHART)" \
 			--kubeconfig $(GUEST_KUBECONFIG) \
 			--namespace kube-system \

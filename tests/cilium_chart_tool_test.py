@@ -39,12 +39,16 @@ if not sys.argv[1].endswith('/prepare_cilium_chart.py'):
     os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
 """,
             "kubectl": """
-import sys
+import os, sys
 query = ' '.join(sys.argv[1:])
 if 'osImage' in query:
     print('Ubuntu 24.04')
 elif 'InternalIP' in query:
     print('192.0.2.10')
+elif 'daemonset cilium' in query:
+    if os.environ['CASE_DS'] == 'forbidden':
+        sys.exit(1)
+    print(os.environ['CASE_DS'])
 else:
     sys.exit(9)
 """,
@@ -54,13 +58,13 @@ from pathlib import Path
 args = sys.argv[1:]
 with Path(os.environ['HELM_CALLS']).open('a') as log:
     log.write(args[0] + '\\n')
-if args[0] == 'status':
-    assert args == ['status', 'cilium', '-n', 'kube-system', '--kubeconfig', os.environ['CASE_KUBECONFIG'], '-o', 'json']
-    status = os.environ['CASE_STATUS']
-    if status in {'absent', 'forbidden'}:
-        print('Error: release: not found' if status == 'absent' else 'Error: Forbidden', file=sys.stderr)
+if args[0] == 'history':
+    assert args == ['history', 'cilium', '-n', 'kube-system', '--kubeconfig', os.environ['CASE_KUBECONFIG'], '--max', '1', '-o', 'json']
+    history = os.environ['CASE_HISTORY']
+    if history in {'absent', 'forbidden'}:
+        print('Error: release: not found' if history == 'absent' else 'Error: Forbidden', file=sys.stderr)
         sys.exit(1)
-    print(status)
+    print(history)
 elif args[0] == 'get':
     assert args == ['get', 'values', 'cilium', '-n', 'kube-system', '--kubeconfig', os.environ['CASE_KUBECONFIG'], '-o', 'json']
     if os.environ['CASE_VALUES'] == 'forbidden':
@@ -76,35 +80,55 @@ else:
             executable.write_text(f"#!{sys.executable}\n{source}", encoding="utf-8")
             executable.chmod(0o755)
         chart = sandbox / "mock-chart.tgz"
-        def release(status="deployed", name="cilium", version=acquisition.VERSION):
-            return json.dumps({"info": {"status": status}, "chart": {"metadata": {"name": name, "version": version}}})
+        def history(status="deployed", chart=f"cilium-{acquisition.VERSION}"):
+            # The shape `helm history -o json` prints (Helm 3.10-3.17).
+            return json.dumps([{"revision": 1, "updated": "2026-12-19T00:00:00Z", "status": status,
+                                "chart": chart, "app_version": acquisition.VERSION, "description": "Install complete"}])
 
-        ours = json.dumps({
-            "operator": {"replicas": 1}, "k8sServiceHost": "192.0.2.10", "k8sServicePort": 6443,
-            "kubeProxyReplacement": True, "ingressController": {"enabled": False}, "gatewayAPI": {"enabled": False},
-            "bgpControlPlane": {"enabled": False},
-            "tls": {"secretSync": {"enabled": False}, "readSecretsOnlyFromSecretsNamespace": True},
-        })
+        def values(**overrides):
+            document = {
+                "operator": {"replicas": 1}, "k8sServiceHost": "192.0.2.10", "k8sServicePort": 6443,
+                "kubeProxyReplacement": True, "ingressController": {"enabled": False},
+                "gatewayAPI": {"enabled": False}, "bgpControlPlane": {"enabled": False},
+                "tls": {"secretSync": {"enabled": False}, "readSecretsOnlyFromSecretsNamespace": True},
+            }
+            document.update(overrides)
+            return json.dumps(document)
+
+        refused = "differently from this installer"
         cases = (
-            # label, status output, values output, Helm calls, diagnostic
-            ("absent", "absent", "unused", ["status", "upgrade"], ""),
-            ("same pin, same values", release(), ours, ["status", "get", "upgrade"], ""),
-            ("same pin, no values", release(), "null", ["status", "get", "upgrade"], ""),
-            ("newer", release(version="1.20.6"), ours, ["status"], "not the pinned cilium"),
-            ("older", release(version="1.19.5"), ours, ["status"], "not the pinned cilium"),
-            ("prerelease of the pin", release(version=acquisition.VERSION + "-rc.1"), ours, ["status"], "not the pinned cilium"),
-            ("other chart", release(name="cilium-enterprise"), ours, ["status"], "not the pinned cilium"),
-            ("failed", release(status="failed"), ours, ["status"], "not deployed"),
-            ("pending upgrade", release(status="pending-upgrade"), ours, ["status"], "not deployed"),
-            ("missing status", json.dumps({"chart": {"metadata": {"name": "cilium", "version": acquisition.VERSION}}}), ours, ["status"], "malformed"),
-            ("unreadable status", "forbidden", ours, ["status"], "could not be read"),
-            ("malformed status", "not json", ours, ["status"], "malformed"),
-            ("custom ingress", release(), json.dumps({"ingressController": {"enabled": True}}), ["status", "get"], "ingressController.enabled"),
-            ("extra value", release(), json.dumps({"hubble": {"relay": {"enabled": True}}}), ["status", "get"], "hubble.relay.enabled"),
-            ("unreadable values", release(), "forbidden", ["status", "get"], "could not be read"),
-            ("malformed values", release(), "[1]", ["status", "get"], "malformed"),
+            # label, history output, values output, cilium DaemonSet, Helm calls, diagnostic
+            ("absent", "absent", "unused", "", ["history", "upgrade"], ""),
+            ("absent record, Cilium running", "absent", "unused", "daemonset.apps/cilium", ["history"], "no Helm release record"),
+            ("absent record, DaemonSet unreadable", "absent", "unused", "forbidden", ["history"], "could not be checked"),
+            ("same pin, same values", history(), values(), "", ["history", "get", "upgrade"], ""),
+            ("same pin, no values", history(), "null", "", ["history", "get", "upgrade"], ""),
+            ("newer", history(chart="cilium-1.20.6"), values(), "", ["history"], "not the pinned"),
+            ("older", history(chart="cilium-1.19.5"), values(), "", ["history"], "not the pinned"),
+            ("prerelease of the pin", history(chart=f"cilium-{acquisition.VERSION}-rc.1"), values(), "", ["history"], "not the pinned"),
+            ("other chart", history(chart=f"cilium-enterprise-{acquisition.VERSION}"), values(), "", ["history"], "not the pinned"),
+            ("failed", history(status="failed"), values(), "", ["history"], "not deployed"),
+            ("pending upgrade", history(status="pending-upgrade"), values(), "", ["history"], "not deployed"),
+            ("missing status", json.dumps([{"revision": 1, "chart": f"cilium-{acquisition.VERSION}"}]), values(), "", ["history"], "malformed"),
+            ("two revisions", json.dumps(json.loads(history()) * 2), values(), "", ["history"], "malformed"),
+            ("unreadable history", "forbidden", values(), "", ["history"], "could not be read"),
+            ("malformed history", "not json", values(), "", ["history"], "malformed"),
+            ("custom ingress", history(), values(ingressController={"enabled": True}), "", ["history", "get"], refused),
+            ("integer for a boolean", history(), values(tls={"secretSync": {"enabled": False}, "readSecretsOnlyFromSecretsNamespace": 1}), "", ["history", "get"], refused),
+            ("zero for false", history(), values(ingressController={"enabled": 0}), "", ["history", "get"], refused),
+            ("custom API host", history(), values(k8sServiceHost="10.0.0.100"), "", ["history", "get"], refused),
+            ("custom API port", history(), values(k8sServicePort=7445), "", ["history", "get"], refused),
+            ("port as a string", history(), values(k8sServicePort="6443"), "", ["history", "get"], refused),
+            ("kube-proxy replacement off", history(), values(kubeProxyReplacement=False), "", ["history", "get"], refused),
+            ("three operator replicas", history(), values(operator={"replicas": 3}), "", ["history", "get"], refused),
+            ("extra value", history(), values(hubble={"relay": {"enabled": True}}), "", ["history", "get"], refused),
+            ("empty map", history(), values(hubble={}), "", ["history", "get"], "empty map"),
+            ("literal dotted key", history(), json.dumps({"ingressController": {"enabled": True}, "ingressController.enabled": False}), "", ["history", "get"], "dotted key"),
+            ("unreadable values", history(), "forbidden", "", ["history", "get"], "could not be read"),
+            ("malformed values", history(), "[1]", "", ["history", "get"], "malformed"),
+            ("falsy non-map values", history(), "false", "", ["history", "get"], "malformed"),
         )
-        for label, status, values, expected, diagnostic in cases:
+        for label, history_output, values_output, daemonset, expected, diagnostic in cases:
             calls.write_text("", encoding="utf-8")
             result = subprocess.run(
                 ["make", "--no-print-directory", "-o", "kubeconfig", "install-cni",
@@ -113,7 +137,7 @@ else:
                  "OK147_IMAGE_REVISION=offline", "OK147_IMAGE_CREATED=offline"],
                 cwd=ROOT, capture_output=True, text=True, timeout=10,
                 env=dict(os.environ, PATH=f"{sandbox}{os.pathsep}{os.environ['PATH']}",
-                         HELM_CALLS=str(calls), CASE_STATUS=status, CASE_VALUES=values, CASE_KUBECONFIG=str(kubeconfig),
+                         HELM_CALLS=str(calls), CASE_HISTORY=history_output, CASE_VALUES=values_output, CASE_DS=daemonset, CASE_KUBECONFIG=str(kubeconfig),
                          CASE_CHART=str(chart)),
             )
             helm_calls = calls.read_text(encoding="utf-8").splitlines()
