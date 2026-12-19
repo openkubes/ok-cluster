@@ -44,8 +44,10 @@ query = ' '.join(sys.argv[1:])
 if 'osImage' in query:
     print('Ubuntu 24.04')
 elif 'InternalIP' in query:
-    print('192.0.2.10')
+    print(os.environ.get('CASE_CP_IP', '192.0.2.10'))
 elif 'daemonset cilium' in query:
+    assert sys.argv[1:] == ['--kubeconfig', os.environ['CASE_KUBECONFIG'], '-n', 'kube-system', 'get', 'daemonset',
+                            'cilium', '--ignore-not-found', '-o', 'name'], sys.argv
     if os.environ['CASE_DS'] == 'forbidden':
         sys.exit(1)
     print(os.environ['CASE_DS'])
@@ -102,7 +104,8 @@ else:
             ("absent record, Cilium running", "absent", "unused", "daemonset.apps/cilium", ["history"], "no Helm release record"),
             ("absent record, DaemonSet unreadable", "absent", "unused", "forbidden", ["history"], "could not be checked"),
             ("same pin, same values", history(), values(), "", ["history", "get", "upgrade"], ""),
-            ("same pin, no values", history(), "null", "", ["history", "get", "upgrade"], ""),
+            ("same pin, no values", history(), "null", "", ["history", "get"], "not the set"),
+            ("same pin, subset of values", history(), json.dumps({"operator": {"replicas": 1}}), "", ["history", "get"], "does not set"),
             ("newer", history(chart="cilium-1.20.6"), values(), "", ["history"], "not the pinned"),
             ("older", history(chart="cilium-1.19.5"), values(), "", ["history"], "not the pinned"),
             ("prerelease of the pin", history(chart=f"cilium-{acquisition.VERSION}-rc.1"), values(), "", ["history"], "not the pinned"),
@@ -125,8 +128,9 @@ else:
             ("empty map", history(), values(hubble={}), "", ["history", "get"], "empty map"),
             ("literal dotted key", history(), json.dumps({"ingressController": {"enabled": True}, "ingressController.enabled": False}), "", ["history", "get"], "dotted key"),
             ("unreadable values", history(), "forbidden", "", ["history", "get"], "could not be read"),
-            ("malformed values", history(), "[1]", "", ["history", "get"], "malformed"),
-            ("falsy non-map values", history(), "false", "", ["history", "get"], "malformed"),
+            ("malformed values", history(), "[1]", "", ["history", "get"], "not the set"),
+            ("falsy non-map values", history(), "false", "", ["history", "get"], "not the set"),
+            ("no control-plane IP", "absent", "unused", "", [], "control-plane InternalIP could not be determined"),
         )
         for label, history_output, values_output, daemonset, expected, diagnostic in cases:
             calls.write_text("", encoding="utf-8")
@@ -137,11 +141,12 @@ else:
                  "OK147_IMAGE_REVISION=offline", "OK147_IMAGE_CREATED=offline"],
                 cwd=ROOT, capture_output=True, text=True, timeout=10,
                 env=dict(os.environ, PATH=f"{sandbox}{os.pathsep}{os.environ['PATH']}",
-                         HELM_CALLS=str(calls), CASE_HISTORY=history_output, CASE_VALUES=values_output, CASE_DS=daemonset, CASE_KUBECONFIG=str(kubeconfig),
+                         HELM_CALLS=str(calls), CASE_HISTORY=history_output, CASE_VALUES=values_output, CASE_DS=daemonset,
+                         CASE_CP_IP="" if label == "no control-plane IP" else "192.0.2.10", CASE_KUBECONFIG=str(kubeconfig),
                          CASE_CHART=str(chart)),
             )
             helm_calls = calls.read_text(encoding="utf-8").splitlines()
-            allowed = expected[-1] == "upgrade"
+            allowed = bool(expected) and expected[-1] == "upgrade"
             check(
                 helm_calls == expected and (result.returncode == 0) == allowed and diagnostic in result.stderr,
                 f"Ubuntu release guard ({label}): Helm calls {helm_calls}, exit {result.returncode}",

@@ -99,14 +99,16 @@ def check(kubeconfig: str, service_host: str) -> None:
         document = json.loads(supplied.stdout)
     except ValueError:
         raise Refusal("the existing release values are malformed") from None
-    if document is None:
-        document = {}
     if not isinstance(document, dict):
-        raise Refusal("the existing release values are malformed")
+        raise Refusal("the existing release values are not the set this installer applies")
     expected = expected_values(service_host)
-    for key, value in sorted(flatten(document).items()):
+    flat = flatten(document)
+    for key, value in sorted(flat.items()):
         if key not in expected or not same(value, expected[key]):
             raise Refusal(f"the existing release sets {key} differently from this installer")
+    missing = sorted(expected.keys() - flat.keys())
+    if missing:
+        raise Refusal(f"the existing release does not set {', '.join(missing)} as this installer does")
 
 
 def main() -> int:
