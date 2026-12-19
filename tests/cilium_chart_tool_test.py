@@ -117,6 +117,11 @@ def main() -> int:
         and "cilium/cilium" not in talos_install,
         "Talos provisioning uses only the pre-verified local chart",
     )
+    for setting in (
+        "tls.secretSync.enabled=false",
+        "tls.readSecretsOnlyFromSecretsNamespace=true",
+    ):
+        check(f"--set {setting}" in talos_install, f"Talos install sets {setting}")
     return 0
 
 
