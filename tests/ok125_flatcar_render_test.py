@@ -423,6 +423,15 @@ def validate_cilium_profile(path: Path, cfg: dict) -> None:
         and values["cgroup"]["hostRoot"] == "/sys/fs/cgroup",
         "Flatcar Cilium cgroup handling does not inherit Talos settings",
     )
+    tls = values.get("tls", {})
+    check(
+        tls.get("secretSync", {}).get("enabled") is False,
+        "Flatcar Cilium TLS Secret sync is disabled",
+    )
+    check(
+        tls.get("readSecretsOnlyFromSecretsNamespace") is True,
+        "Flatcar Cilium TLS Secret reads are restricted to the Secrets namespace",
+    )
 
 
 def validate_ordinary_path_is_promoted() -> None:

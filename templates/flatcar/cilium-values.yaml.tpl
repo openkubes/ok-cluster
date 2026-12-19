@@ -22,3 +22,8 @@ cgroup:
   autoMount:
     enabled: true
   hostRoot: /sys/fs/cgroup
+
+tls:
+  secretSync:
+    enabled: false
+  readSecretsOnlyFromSecretsNamespace: true
