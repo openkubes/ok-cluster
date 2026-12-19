@@ -896,6 +896,13 @@ stable `ok-storage-block` contract.
 ### Ubuntu Cluster
 
 ```bash
+# Prepare the pinned Cilium chart (1.19.6); install verifies it without downloading.
+# install-cni installs Cilium only on a fresh cluster or re-runs the same pinned
+# install; any other existing Cilium release is refused for a reviewed upgrade.
+# To retry after a refusal (for example a failed first install), review the guest cluster, then run
+# `helm uninstall cilium -n kube-system --kubeconfig <guest kubeconfig>` before retrying.
+make prepare-cilium-chart
+
 # Scaffold a new HA Ubuntu cluster
 make new CLUSTER=my-cluster TYPE=ubuntu HA=true WORKERS=2
 
