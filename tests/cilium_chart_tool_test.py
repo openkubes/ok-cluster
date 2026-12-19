@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import subprocess
 import sys
@@ -55,11 +56,17 @@ with Path(os.environ['HELM_CALLS']).open('a') as log:
     log.write(args[0] + '\\n')
 if args[0] == 'status':
     assert args == ['status', 'cilium', '-n', 'kube-system', '--kubeconfig', os.environ['CASE_KUBECONFIG'], '-o', 'json']
-    version = os.environ['CASE_RELEASE']
-    if version in {'absent', 'forbidden'}:
-        print('Error: release: not found' if version == 'absent' else 'Error: Forbidden', file=sys.stderr)
+    status = os.environ['CASE_STATUS']
+    if status in {'absent', 'forbidden'}:
+        print('Error: release: not found' if status == 'absent' else 'Error: Forbidden', file=sys.stderr)
         sys.exit(1)
-    print(json.dumps({'info': {'status': 'deployed'}, 'chart': {'metadata': {'version': version}}}))
+    print(status)
+elif args[0] == 'get':
+    assert args == ['get', 'values', 'cilium', '-n', 'kube-system', '--kubeconfig', os.environ['CASE_KUBECONFIG'], '-o', 'json']
+    if os.environ['CASE_VALUES'] == 'forbidden':
+        print('Error: Forbidden', file=sys.stderr)
+        sys.exit(1)
+    print(os.environ['CASE_VALUES'])
 else:
     assert args[:4] == ['upgrade', '--install', 'cilium', os.environ['CASE_CHART']]
 """,
@@ -69,15 +76,35 @@ else:
             executable.write_text(f"#!{sys.executable}\n{source}", encoding="utf-8")
             executable.chmod(0o755)
         chart = sandbox / "mock-chart.tgz"
-        for label, version, allowed, diagnostic in (
-            ("newer", "1.20.6", False, "Align the Cilium chart pin"),
-            ("newer prerelease", "1.20.0-rc.1", False, "Align the Cilium chart pin"),
-            ("same", acquisition.VERSION, True, ""),
-            ("older", "1.19.5", True, ""),
-            ("absent", "absent", True, ""),
-            ("unreadable", "forbidden", False, "cannot determine the installed Cilium chart version"),
-            ("malformed", "1.20", False, "cannot determine the installed Cilium chart version"),
-        ):
+        def release(status="deployed", name="cilium", version=acquisition.VERSION):
+            return json.dumps({"info": {"status": status}, "chart": {"metadata": {"name": name, "version": version}}})
+
+        ours = json.dumps({
+            "operator": {"replicas": 1}, "k8sServiceHost": "192.0.2.10", "k8sServicePort": 6443,
+            "kubeProxyReplacement": True, "ingressController": {"enabled": False}, "gatewayAPI": {"enabled": False},
+            "bgpControlPlane": {"enabled": False},
+            "tls": {"secretSync": {"enabled": False}, "readSecretsOnlyFromSecretsNamespace": True},
+        })
+        cases = (
+            # label, status output, values output, Helm calls, diagnostic
+            ("absent", "absent", "unused", ["status", "upgrade"], ""),
+            ("same pin, same values", release(), ours, ["status", "get", "upgrade"], ""),
+            ("same pin, no values", release(), "null", ["status", "get", "upgrade"], ""),
+            ("newer", release(version="1.20.6"), ours, ["status"], "not the pinned cilium"),
+            ("older", release(version="1.19.5"), ours, ["status"], "not the pinned cilium"),
+            ("prerelease of the pin", release(version=acquisition.VERSION + "-rc.1"), ours, ["status"], "not the pinned cilium"),
+            ("other chart", release(name="cilium-enterprise"), ours, ["status"], "not the pinned cilium"),
+            ("failed", release(status="failed"), ours, ["status"], "not deployed"),
+            ("pending upgrade", release(status="pending-upgrade"), ours, ["status"], "not deployed"),
+            ("missing status", json.dumps({"chart": {"metadata": {"name": "cilium", "version": acquisition.VERSION}}}), ours, ["status"], "malformed"),
+            ("unreadable status", "forbidden", ours, ["status"], "could not be read"),
+            ("malformed status", "not json", ours, ["status"], "malformed"),
+            ("custom ingress", release(), json.dumps({"ingressController": {"enabled": True}}), ["status", "get"], "ingressController.enabled"),
+            ("extra value", release(), json.dumps({"hubble": {"relay": {"enabled": True}}}), ["status", "get"], "hubble.relay.enabled"),
+            ("unreadable values", release(), "forbidden", ["status", "get"], "could not be read"),
+            ("malformed values", release(), "[1]", ["status", "get"], "malformed"),
+        )
+        for label, status, values, expected, diagnostic in cases:
             calls.write_text("", encoding="utf-8")
             result = subprocess.run(
                 ["make", "--no-print-directory", "-o", "kubeconfig", "install-cni",
@@ -86,11 +113,11 @@ else:
                  "OK147_IMAGE_REVISION=offline", "OK147_IMAGE_CREATED=offline"],
                 cwd=ROOT, capture_output=True, text=True, timeout=10,
                 env=dict(os.environ, PATH=f"{sandbox}{os.pathsep}{os.environ['PATH']}",
-                         HELM_CALLS=str(calls), CASE_RELEASE=version, CASE_KUBECONFIG=str(kubeconfig),
+                         HELM_CALLS=str(calls), CASE_STATUS=status, CASE_VALUES=values, CASE_KUBECONFIG=str(kubeconfig),
                          CASE_CHART=str(chart)),
             )
             helm_calls = calls.read_text(encoding="utf-8").splitlines()
-            expected = ["status", "upgrade"] if allowed else ["status"]
+            allowed = expected[-1] == "upgrade"
             check(
                 helm_calls == expected and (result.returncode == 0) == allowed and diagnostic in result.stderr,
                 f"Ubuntu release guard ({label}): Helm calls {helm_calls}, exit {result.returncode}",

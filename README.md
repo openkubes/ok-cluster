@@ -896,7 +896,9 @@ stable `ok-storage-block` contract.
 ### Ubuntu Cluster
 
 ```bash
-# Prepare the pinned Cilium chart; install verifies it without downloading.
+# Prepare the pinned Cilium chart (1.19.6); install verifies it without downloading.
+# install-cni installs Cilium only on a fresh cluster or re-runs the same pinned
+# install; any other existing Cilium release is refused for a reviewed upgrade.
 make prepare-cilium-chart
 
 # Scaffold a new HA Ubuntu cluster

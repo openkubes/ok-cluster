@@ -1,33 +1,84 @@
 #!/usr/bin/env python3
-"""Reject a Cilium downgrade before the Ubuntu installer invokes Helm."""
+"""Allow the Ubuntu Cilium install only on a fresh cluster or a re-run of the same pinned install.
+
+Any other existing release (another chart version, a failed or pending revision, a different
+chart or user-supplied values beyond those the Make target sets) needs a separately reviewed
+upgrade, so the installer stops instead of silently downgrading, skipping minors or resetting
+custom settings.
+"""
 
 import argparse
 import json
-import re
 import subprocess
 import sys
 
 from prepare_cilium_chart import VERSION
 
+# Values the Ubuntu install-cni target passes. The first four are cluster specific; the rest must
+# hold exactly the value the target sets.
+FREE_VALUES = {"operator.replicas", "k8sServiceHost", "k8sServicePort", "kubeProxyReplacement"}
+FIXED_VALUES = {
+    "ingressController.enabled": False,
+    "gatewayAPI.enabled": False,
+    "bgpControlPlane.enabled": False,
+    "tls.secretSync.enabled": False,
+    "tls.readSecretsOnlyFromSecretsNamespace": True,
+}
 
-def version_key(version: str) -> tuple:
-    match = re.fullmatch(
-        r"v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
-        r"(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?",
-        version,
+
+class Refusal(Exception):
+    pass
+
+
+def helm(kubeconfig: str, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["helm", *args, "cilium", "-n", "kube-system", "--kubeconfig", kubeconfig, "-o", "json"],
+        capture_output=True, text=True, timeout=30,
     )
-    if not match:
-        raise ValueError("chart version is not SemVer")
-    major, minor, patch, prerelease = match.groups()
-    identifiers = []
-    for part in prerelease.split(".") if prerelease else ():
-        if part.isdigit():
-            if len(part) > 1 and part.startswith("0"):
-                raise ValueError("invalid numeric prerelease identifier")
-            identifiers.append((0, int(part)))
+
+
+def flatten(values: dict, prefix: str = "") -> dict:
+    flat = {}
+    for key, value in values.items():
+        name = f"{prefix}{key}"
+        if isinstance(value, dict) and value:
+            flat.update(flatten(value, f"{name}."))
         else:
-            identifiers.append((1, part))
-    return (int(major), int(minor), int(patch), prerelease is None, tuple(identifiers))
+            flat[name] = value
+    return flat
+
+
+def check(kubeconfig: str) -> None:
+    status = helm(kubeconfig, "status")
+    if status.returncode:
+        errors = status.stderr.strip().splitlines()
+        if errors and errors[-1] == "Error: release: not found":
+            return
+        raise Refusal("the existing release status could not be read")
+    try:
+        release = json.loads(status.stdout)
+        state = release["info"]["status"]
+        chart = release["chart"]["metadata"]
+        name, version = chart["name"], chart["version"]
+    except (ValueError, KeyError, TypeError):
+        raise Refusal("the existing release status is malformed") from None
+    if state != "deployed":
+        raise Refusal(f"the existing release is {state!r}, not deployed")
+    if name != "cilium" or version != VERSION:
+        raise Refusal(f"the existing release is chart {name} {version}, not the pinned cilium {VERSION}")
+
+    supplied = helm(kubeconfig, "get", "values")
+    if supplied.returncode:
+        raise Refusal("the existing release values could not be read")
+    try:
+        values = flatten(json.loads(supplied.stdout) or {})
+    except (ValueError, AttributeError, TypeError):
+        raise Refusal("the existing release values are malformed") from None
+    for key, value in sorted(values.items()):
+        if key in FREE_VALUES:
+            continue
+        if key not in FIXED_VALUES or value is not FIXED_VALUES[key]:
+            raise Refusal(f"the existing release sets {key}, which this installer does not manage")
 
 
 def main() -> int:
@@ -35,25 +86,14 @@ def main() -> int:
     parser.add_argument("--kubeconfig", required=True)
     args = parser.parse_args()
     try:
-        result = subprocess.run(
-            ["helm", "status", "cilium", "-n", "kube-system", "--kubeconfig", args.kubeconfig, "-o", "json"],
-            capture_output=True, text=True, timeout=30,
+        check(args.kubeconfig)
+    except (Refusal, OSError, subprocess.TimeoutExpired) as error:
+        reason = error if isinstance(error, Refusal) else f"helm could not be run ({type(error).__name__})"
+        print(
+            f"Refusing Cilium install: {reason}. An existing Cilium release needs a separately "
+            "reviewed upgrade; install-cni only installs a fresh cluster or re-runs the same pinned install.",
+            file=sys.stderr,
         )
-        if result.returncode:
-            errors = result.stderr.strip().splitlines()
-            if errors and errors[-1] == "Error: release: not found":
-                return 0
-            raise ValueError("helm status failed")
-        installed = json.loads(result.stdout)["chart"]["metadata"]["version"]
-        if version_key(installed) > version_key(VERSION):
-            print(
-                f"Refusing to downgrade Cilium from chart {installed} to pinned chart {VERSION}. "
-                "Align the Cilium chart pin with the installed release before retrying.",
-                file=sys.stderr,
-            )
-            return 1
-    except (OSError, subprocess.TimeoutExpired, KeyError, TypeError, ValueError) as error:
-        print(f"Refusing Cilium install: cannot determine the installed Cilium chart version ({error}).", file=sys.stderr)
         return 1
     return 0
 
