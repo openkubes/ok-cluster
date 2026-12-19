@@ -733,17 +733,23 @@ install-cni: require-cluster kubeconfig
 			--set tls.secretSync.enabled=false \
 			--set tls.readSecretsOnlyFromSecretsNamespace=true; \
 	else \
-		helm repo add cilium https://helm.cilium.io/ 2>/dev/null || true; \
-		helm repo update cilium 2>/dev/null; \
+		python3 $(SCRIPT_DIR)/scripts/prepare_cilium_chart.py \
+			--verify-only --cache "$(CILIUM_CHART)"; \
+		python3 $(SCRIPT_DIR)/scripts/check_cilium_release.py --kubeconfig "$(GUEST_KUBECONFIG)"; \
 		CLUSTER_CP_IP=$$(kubectl --kubeconfig $(GUEST_KUBECONFIG) get nodes -l node-role.kubernetes.io/control-plane -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}'); \
 		echo "  Control plane IP: $$CLUSTER_CP_IP"; \
-		helm upgrade --install cilium cilium/cilium \
+		helm upgrade --install cilium "$(CILIUM_CHART)" \
 			--kubeconfig $(GUEST_KUBECONFIG) \
 			--namespace kube-system \
 			--set operator.replicas=1 \
 			--set k8sServiceHost=$$CLUSTER_CP_IP \
 			--set k8sServicePort=6443 \
-			--set kubeProxyReplacement=true; \
+			--set kubeProxyReplacement=true \
+			--set ingressController.enabled=false \
+			--set gatewayAPI.enabled=false \
+			--set bgpControlPlane.enabled=false \
+			--set tls.secretSync.enabled=false \
+			--set tls.readSecretsOnlyFromSecretsNamespace=true; \
 	fi
 	@echo ""
 	@echo "✅ CNI installation completed; waiting for expected nodes to become Ready"
@@ -1307,6 +1313,7 @@ help:
 	@echo "OpenKubes Cluster Templating"
 	@echo ""
 	@echo "── Ubuntu Workflow ──────────────────────────────────────────────────"
+	@echo "  make prepare-cilium-chart       # pinned .tools/cilium-1.19.6.tgz"
 	@echo "  make new     CLUSTER=ok1 TYPE=ubuntu [HA=true] [WORKERS=2] [NODE_SELECTOR=ok-gpu]"
 	@echo "  make install CLUSTER=ok1   # apply + wait for Ready + install Cilium"
 	@echo ""

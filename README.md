@@ -896,6 +896,9 @@ stable `ok-storage-block` contract.
 ### Ubuntu Cluster
 
 ```bash
+# Prepare the pinned Cilium chart; install verifies it without downloading.
+make prepare-cilium-chart
+
 # Scaffold a new HA Ubuntu cluster
 make new CLUSTER=my-cluster TYPE=ubuntu HA=true WORKERS=2
 

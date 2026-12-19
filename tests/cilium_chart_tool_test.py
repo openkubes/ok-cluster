@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import hashlib
+import os
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -18,6 +20,81 @@ def check(condition: bool, message: str) -> None:
     if not condition:
         raise AssertionError(message)
     print(f"PASS {message}")
+
+
+def check_ubuntu_release_guard() -> None:
+    with tempfile.TemporaryDirectory(prefix=".cilium-ubuntu-test-", dir=ROOT) as temporary:
+        sandbox = Path(temporary)
+        cluster = sandbox / "ubuntu-test"
+        cluster.mkdir()
+        (cluster / "cluster-config.yaml").write_text("type: ubuntu\n", encoding="utf-8")
+        calls = sandbox / "helm-calls"
+        kubeconfig = sandbox / "unused.yaml"
+        stubs = {
+            # Only chart acquisition is bypassed; the real version guard runs via Make.
+            "python3": """
+import os, sys
+if not sys.argv[1].endswith('/prepare_cilium_chart.py'):
+    os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
+""",
+            "kubectl": """
+import sys
+query = ' '.join(sys.argv[1:])
+if 'osImage' in query:
+    print('Ubuntu 24.04')
+elif 'InternalIP' in query:
+    print('192.0.2.10')
+else:
+    sys.exit(9)
+""",
+            "helm": """
+import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+with Path(os.environ['HELM_CALLS']).open('a') as log:
+    log.write(args[0] + '\\n')
+if args[0] == 'status':
+    assert args == ['status', 'cilium', '-n', 'kube-system', '--kubeconfig', os.environ['CASE_KUBECONFIG'], '-o', 'json']
+    version = os.environ['CASE_RELEASE']
+    if version in {'absent', 'forbidden'}:
+        print('Error: release: not found' if version == 'absent' else 'Error: Forbidden', file=sys.stderr)
+        sys.exit(1)
+    print(json.dumps({'info': {'status': 'deployed'}, 'chart': {'metadata': {'version': version}}}))
+else:
+    assert args[:4] == ['upgrade', '--install', 'cilium', os.environ['CASE_CHART']]
+""",
+        }
+        for name, source in stubs.items():
+            executable = sandbox / name
+            executable.write_text(f"#!{sys.executable}\n{source}", encoding="utf-8")
+            executable.chmod(0o755)
+        chart = sandbox / "mock-chart.tgz"
+        for label, version, allowed, diagnostic in (
+            ("newer", "1.20.6", False, "Align the Cilium chart pin"),
+            ("newer prerelease", "1.20.0-rc.1", False, "Align the Cilium chart pin"),
+            ("same", acquisition.VERSION, True, ""),
+            ("older", "1.19.5", True, ""),
+            ("absent", "absent", True, ""),
+            ("unreadable", "forbidden", False, "cannot determine the installed Cilium chart version"),
+            ("malformed", "1.20", False, "cannot determine the installed Cilium chart version"),
+        ):
+            calls.write_text("", encoding="utf-8")
+            result = subprocess.run(
+                ["make", "--no-print-directory", "-o", "kubeconfig", "install-cni",
+                 f"CLUSTER={cluster.name}", f"CLUSTERS_DIR={sandbox}", f"GUEST_KUBECONFIG={kubeconfig}",
+                 f"CILIUM_CHART={chart}", "OK_CLI_VERSION=offline", "OK_CLI_REVISION=offline",
+                 "OK147_IMAGE_REVISION=offline", "OK147_IMAGE_CREATED=offline"],
+                cwd=ROOT, capture_output=True, text=True, timeout=10,
+                env=dict(os.environ, PATH=f"{sandbox}{os.pathsep}{os.environ['PATH']}",
+                         HELM_CALLS=str(calls), CASE_RELEASE=version, CASE_KUBECONFIG=str(kubeconfig),
+                         CASE_CHART=str(chart)),
+            )
+            helm_calls = calls.read_text(encoding="utf-8").splitlines()
+            expected = ["status", "upgrade"] if allowed else ["status"]
+            check(
+                helm_calls == expected and (result.returncode == 0) == allowed and diagnostic in result.stderr,
+                f"Ubuntu release guard ({label}): Helm calls {helm_calls}, exit {result.returncode}",
+            )
 
 
 def main() -> int:
@@ -100,11 +177,12 @@ def main() -> int:
 
     makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    talos_install = makefile.split(
+    install_cni = makefile.split("\ninstall-cni:", 1)[1].split("\ninstall-storage:", 1)[0]
+    talos_install, ubuntu_install = install_cni.split(
         'if [ "$$CLUSTER_TYPE" = "talos" ] || '
         '[ "$$CLUSTER_TYPE" = "talos-mgmt" ]; then',
         1,
-    )[1].split("\n\telse \\", 1)[0]
+    )[1].split("\n\telse \\", 1)
     check(
         "prepare-cilium-chart:" in makefile
         and "--verify-only" in makefile
@@ -122,6 +200,29 @@ def main() -> int:
         "tls.readSecretsOnlyFromSecretsNamespace=true",
     ):
         check(f"--set {setting}" in talos_install, f"Talos install sets {setting}")
+
+    local_install = 'helm upgrade --install cilium "$(CILIUM_CHART)"'
+    check(
+        local_install in ubuntu_install
+        and "cilium/cilium" not in ubuntu_install
+        and "helm repo" not in ubuntu_install,
+        "Ubuntu installs only the pinned local chart without a Helm repo lookup",
+    )
+    verify, _, _ = ubuntu_install.partition(local_install)
+    check(
+        "scripts/prepare_cilium_chart.py" in verify
+        and '--verify-only --cache "$(CILIUM_CHART)"' in verify,
+        "Ubuntu verifies the local chart before Helm install",
+    )
+    for setting in (
+        "ingressController.enabled=false",
+        "gatewayAPI.enabled=false",
+        "bgpControlPlane.enabled=false",
+        "tls.secretSync.enabled=false",
+        "tls.readSecretsOnlyFromSecretsNamespace=true",
+    ):
+        check(f"--set {setting}" in ubuntu_install, f"Ubuntu install sets {setting}")
+    check_ubuntu_release_guard()
     return 0
 
 
