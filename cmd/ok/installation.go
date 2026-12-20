@@ -15,13 +15,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/openkubes/ok-cluster/internal/cliux"
 	"github.com/openkubes/ok-cluster/internal/installerrelease"
 	"github.com/openkubes/ok-cluster/internal/jsonstrict"
 )
 
 const installationFormat = "ok-installation/v1"
-const installationUsage = "usage: ok init [--file installation.json] [--verbose|--debug|--json]"
+const installationUsage = "Usage: ok init [--context <name>] [--inventory hosts.yaml] [--audit-collector | --audit-local | --file installation.json] [--verbose|--debug|--json]"
 
 // Set by the release build from the approved immutable installer index.
 var defaultInstallerDigest string
@@ -43,6 +42,7 @@ type installationProfile struct {
 	DestroyWithoutBackup bool                   `json:"destroy_without_backup"`
 	Release              string                 `json:"release,omitempty"`
 	DevelopmentRuntime   string                 `json:"development_runtime,omitempty"`
+	InventorySHA256      string                 `json:"inventory_sha256,omitempty"`
 }
 
 type installationManagement struct {
@@ -80,11 +80,9 @@ func validateInstallation(p installationProfile) error {
 		if err := cleanPath(p.DevelopmentRuntime); err != nil {
 			return err
 		}
-		if p.Release == "" || p.Collector != nil {
-			return errors.New("the isolated development runtime requires a tree digest and uses API audit snapshots")
+		if p.Release == "" {
+			return errors.New("the isolated development runtime requires a tree digest")
 		}
-	} else if p.Collector == nil {
-		return errors.New("specify an off-host audit collector for the signed runtime")
 	}
 	if !p.DestroyWithoutBackup {
 		return errors.New("this installation requires an explicit choice of teardown without a backup")
@@ -93,21 +91,30 @@ func validateInstallation(p installationProfile) error {
 		return errors.New("enter the management SSH address as an IPv4 address or DNS name")
 	}
 	addresses := make(map[string]bool)
-	for _, s := range []string{p.Management.APIAddress, p.ControlPlane.Address, p.Worker.Address} {
+	inputAddresses := []string{p.Management.APIAddress}
+	fingerprints := []string{p.Management.Fingerprint}
+	if p.InventorySHA256 != "" {
+		if !releaseDigest.MatchString(p.InventorySHA256) || p.ControlPlane != (installationMachine{}) || p.Worker != (installationMachine{}) {
+			return errors.New("use workload assignments from hosts.yaml or enter individual hosts")
+		}
+	} else {
+		inputAddresses = append(inputAddresses, p.ControlPlane.Address, p.Worker.Address)
+		fingerprints = append(fingerprints, p.ControlPlane.Fingerprint, p.Worker.Fingerprint)
+		if p.Management.SSHHost == p.ControlPlane.Address || p.Management.SSHHost == p.Worker.Address {
+			return errors.New("the management SSH address cannot be a workload host address")
+		}
+		if !installationName.MatchString(p.ControlPlane.Hostname) || !installationName.MatchString(p.Worker.Hostname) ||
+			len(p.ControlPlane.Hostname) > 63 || len(p.Worker.Hostname) > 63 || p.ControlPlane.Hostname == p.Worker.Hostname {
+			return errors.New("enter the two distinct Linux hostnames as DNS labels")
+		}
+	}
+	for _, s := range inputAddresses {
 		ip, err := netip.ParseAddr(s)
 		if err != nil || !ip.Is4() || ip.IsLoopback() || ip.IsMulticast() || ip.IsUnspecified() || addresses[s] {
 			return errors.New("the management API, control-plane and worker addresses must be distinct routed IPv4 addresses")
 		}
 		addresses[s] = true
 	}
-	if p.Management.SSHHost == p.ControlPlane.Address || p.Management.SSHHost == p.Worker.Address {
-		return errors.New("the management SSH address cannot be a workload host address")
-	}
-	if !installationName.MatchString(p.ControlPlane.Hostname) || !installationName.MatchString(p.Worker.Hostname) ||
-		len(p.ControlPlane.Hostname) > 63 || len(p.Worker.Hostname) > 63 || p.ControlPlane.Hostname == p.Worker.Hostname {
-		return errors.New("enter the two distinct Linux hostnames as DNS labels")
-	}
-	fingerprints := []string{p.Management.Fingerprint, p.ControlPlane.Fingerprint, p.Worker.Fingerprint}
 	if c := p.Collector; c != nil {
 		if !installationHost.MatchString(c.SSHHost) || addresses[c.SSHHost] ||
 			strings.EqualFold(c.SSHHost, p.Management.SSHHost) {
@@ -132,40 +139,51 @@ func validateInstallation(p installationProfile) error {
 	return nil
 }
 
-func installationProfilePath() (string, error) {
-	logDir, err := cliux.LogDir(os.Getenv)
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(filepath.Dir(logDir), "installation", "profile.json"), nil
-}
-
 func readInstallation(path string) (installationProfile, error) {
 	var p installationProfile
-	info, err := os.Lstat(path)
-	if err != nil {
+	if err := readInstallationJSON(path, &p); err != nil {
 		return p, err
 	}
-	if !info.Mode().IsRegular() || !privateConfigMode(info) || info.Size() > 64*1024 {
-		return p, errors.New("installation configuration must be a private regular file up to 64 KiB")
+	return p, validateInstallation(p)
+}
+
+func readInstallationJSON(path string, value any) error {
+	raw, err := readPrivateInstallationFile(path)
+	if err != nil {
+		return err
+	}
+	if err := jsonstrict.Decode(raw, value); err != nil {
+		return fmt.Errorf("invalid installation configuration: %w", err)
+	}
+	return nil
+}
+
+func readPrivateInstallationFile(path string) ([]byte, error) {
+	return readInstallationFile(path, 0o077, 64*1024)
+}
+
+func readInstallationFile(path string, mask os.FileMode, limit int64) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&mask != 0 || info.Size() > limit {
+		return nil, fmt.Errorf("%s must be a regular file with safe permissions and at most %d bytes", filepath.Base(path), limit)
 	}
 	file, err := os.Open(path)
 	if err != nil {
-		return p, err
+		return nil, err
 	}
 	defer file.Close()
 	current, err := file.Stat()
 	if err != nil || !os.SameFile(info, current) {
-		return p, errors.New("installation configuration changed while opening")
+		return nil, errors.New("installation configuration changed while opening")
 	}
-	raw, err := io.ReadAll(io.LimitReader(file, 64*1024+1))
-	if err != nil || len(raw) > 64*1024 {
-		return p, errors.New("cannot read installation configuration")
+	raw, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err != nil || int64(len(raw)) > limit {
+		return nil, errors.New("cannot read installation configuration")
 	}
-	if err := jsonstrict.Decode(raw, &p); err != nil {
-		return p, fmt.Errorf("invalid installation configuration: %w", err)
-	}
-	return p, validateInstallation(p)
+	return raw, nil
 }
 
 func sameInstallation(a, b installationProfile) bool {
@@ -182,14 +200,16 @@ func sameInstallation(a, b installationProfile) bool {
 func selectedInstallation(args []string) bool {
 	for _, arg := range args {
 		switch arg {
-		case "--json", "--verbose", "--debug", "--help", "-h", "help":
+		case "--json", "--verbose", "--debug", "--help", "-h", "help", "--yes":
 		default:
-			return false
+			if !strings.HasPrefix(arg, "--handoff-to=") {
+				return false
+			}
 		}
 	}
 	path, err := installationProfilePath()
 	if err != nil {
-		return false
+		return true // Let the installation command report a bad selector.
 	}
 	_, err = os.Lstat(path)
 	return !errors.Is(err, os.ErrNotExist)
@@ -241,6 +261,10 @@ func initInstallation(ctx context.Context, args []string, stdin io.Reader, stdou
 	flags := flag.NewFlagSet("ok init", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	input := flags.String("file", "", "private JSON installation configuration")
+	contextName := flags.String("context", "", "installation context to create or resume")
+	inventory := flags.String("inventory", "", "native OKLab hosts.yaml")
+	localAudit := flags.Bool("audit-local", false, "use this Linux operator host as the audit collector")
+	externalAudit := flags.Bool("audit-collector", false, "configure a separate pinned audit collector")
 	prefs := byohFlags{}
 	flags.BoolVar(&prefs.verbose, "verbose", false, "show additional progress")
 	flags.BoolVar(&prefs.debug, "debug", false, "show technical progress")
@@ -249,54 +273,48 @@ func initInstallation(ctx context.Context, args []string, stdin io.Reader, stdou
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	if flags.NArg() != 0 || (hasFlag(args, "--file") && *input == "") {
+	if flags.NArg() != 0 || (hasFlag(args, "--file") && *input == "") || ((*localAudit || *externalAudit) && *input != "") ||
+		(*localAudit && *externalAudit) ||
+		(hasFlag(args, "--context") && *contextName == "") || (hasFlag(args, "--inventory") && *inventory == "") {
 		return errors.New(installationUsage)
 	}
-	path, err := installationProfilePath()
+	if *localAudit && runtime.GOOS != "linux" {
+		return errors.New("local audit uses the Linux operator host; on this platform use a reachable Linux audit collector")
+	}
+	path, err := installationProfileFor(*contextName)
 	if err != nil {
 		return err
 	}
 	if err := cleanPath(path); err != nil {
 		return err
 	}
-	current, err := readInstallation(path)
-	existing := err == nil
-	if !existing && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	p := current
-	switch {
-	case *input != "":
-		p, err = readInstallation(*input)
+	var source []byte
+	var inventoryDigest string
+	if *inventory != "" {
+		source, err = readInstallationFile(*inventory, 0o022, maxInstallationInventory)
 		if err != nil {
 			return err
 		}
-		if p.DevelopmentRuntime == "" && p.Release != "" {
+		inventoryDigest = guidedDigest(source)
+	}
+	var requested installationProfile
+	if *input != "" {
+		if err := readInstallationJSON(*input, &requested); err != nil {
+			return err
+		}
+		if requested.InventorySHA256 != "" {
+			return errors.New("use --inventory to import a native hosts.yaml")
+		}
+		requested.InventorySHA256 = inventoryDigest
+		if err := validateInstallation(requested); err != nil {
+			return err
+		}
+		if requested.DevelopmentRuntime == "" && requested.Release != "" {
 			return errors.New("omit release in the input file to use the signed release selected by this CLI")
 		}
-		if existing && p.DevelopmentRuntime == "" {
-			p.Release = current.Release
-		}
-	case !existing:
-		if !isTerminalReader(stdin) || prefs.json {
-			return errors.New(installationUsage + "\nRun in a terminal or supply --file.")
-		}
-		p, err = promptInstallation(ctx, stdin, stdout)
-		if err != nil {
-			return err
-		}
-	}
-	if p.Release == "" {
-		p.Release = defaultInstallerDigest
-	}
-	if existing && !sameInstallation(p, current) {
-		return errors.New("a different installation is already configured")
-	}
-	if err := ctx.Err(); err != nil {
-		return err
 	}
 	dir := filepath.Dir(path)
-	if err := prepareInstallationDirectory(dir, p.DevelopmentRuntime); err != nil {
+	if err := prepareInstallationDirectory(dir, requested.DevelopmentRuntime); err != nil {
 		return err
 	}
 	unlock, err := lockInstallation(dir)
@@ -304,8 +322,91 @@ func initInstallation(ctx context.Context, args []string, stdin io.Reader, stdou
 		return err
 	}
 	defer unlock()
-	if err := ensureInstallationRuntime(p, stdout, prefs.json, nil); err != nil {
+	current, err := readInstallation(path)
+	existing := err == nil
+	if !existing && !errors.Is(err, os.ErrNotExist) {
 		return err
+	}
+	if existing && inventoryDigest != "" && inventoryDigest != current.InventorySHA256 {
+		return errors.New("this context already binds a different inventory; use ok init --context <new-name>")
+	}
+	if inventoryDigest != "" {
+		if err := saveInstallationInventory(dir, inventoryDigest, source); err != nil {
+			return err
+		}
+	}
+	p := current
+	draft := filepath.Join(dir, "draft.json")
+	switch {
+	case *input != "":
+		p = requested
+		if existing && p.DevelopmentRuntime == "" {
+			p.Release = current.Release
+		}
+	case !existing:
+		if !isTerminalReader(stdin) || prefs.json {
+			return errors.New(installationUsage + "\nRun in a terminal or supply --file.")
+		}
+		if err := readInstallationJSON(draft, &p); err == nil {
+			fmt.Fprintln(stdout, "Resuming installation setup. Review the saved defaults or enter a new value.")
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if *localAudit && (p.Collector == nil || p.Collector.SSHHost != "localhost") {
+			p.Collector = &installationCollector{SSHHost: "localhost", Path: "/srv/okx-audit"}
+		}
+		if *externalAudit && p.Collector == nil {
+			p.Collector = &installationCollector{}
+		}
+		if inventoryDigest != "" {
+			p.InventorySHA256, p.ControlPlane, p.Worker = inventoryDigest, installationMachine{}, installationMachine{}
+		}
+		p, err = promptInstallationWithDraft(ctx, stdin, stdout, p, func(draftProfile installationProfile) error {
+			return writeInstallationJSON(draft, draftProfile, true)
+		})
+		if errors.Is(err, errWizardInterrupted) || errors.Is(err, io.EOF) {
+			return fmt.Errorf("setup interrupted; run %s to review the saved answers", installationInitCommand(path))
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if *localAudit && (p.Collector == nil || p.Collector.SSHHost != "localhost") {
+		return errors.New("the saved installation uses a different audit collector")
+	}
+	if *externalAudit && (p.Collector == nil || p.Collector.SSHHost == "localhost") {
+		return errors.New("the saved installation does not use a separate audit collector; choose a fresh context")
+	}
+	if p.Release == "" {
+		p.Release = defaultInstallerDigest
+	}
+	if !releaseDigest.MatchString(p.Release) {
+		return errors.New("this OK CLI build has no approved installer index for automatic installation")
+	}
+	if existing && !sameInstallation(p, current) {
+		return errors.New("a different installation is already configured; use ok init --context <new-name>")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// Save the reviewed inputs before any download or runtime invocation. A
+	// failed or interrupted verification leaves the same inputs for ok init.
+	inventoryValidated := !existing && p.InventorySHA256 != ""
+	if inventoryValidated {
+		if err := validateInstallationInventory(ctx, path, p, prefs, stdin, stdout, stderr); err != nil {
+			return err
+		}
+	}
+	if err := publishInstallation(path, p); err != nil {
+		return err
+	}
+	if err := os.Remove(draft); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if !inventoryValidated {
+		if err := ensureInstallationRuntime(p, stdout, prefs.json, nil); err != nil {
+			return fmt.Errorf("%w; run %s to continue with the saved configuration", err, installationInitCommand(path))
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -315,11 +416,24 @@ func initInstallation(ctx context.Context, args []string, stdin io.Reader, stdou
 		return err
 	}
 	defer driver.run.close()
-	if _, err := driver.prepare(nil); err != nil {
+	launch, err := driver.prepare(nil)
+	if err != nil {
 		return err
 	}
-	if err := publishInstallation(path, p); err != nil {
+	retired, err := driver.inspectEarlierTeardown(p, prefs)
+	if err != nil {
 		return err
 	}
-	return driver.initialize()
+	if !retired {
+		if err := driver.initialize(); err != nil {
+			return err
+		}
+	}
+	if *contextName != "" {
+		if err := activateInstallationContext(*contextName); err != nil {
+			return err
+		}
+	}
+	driver.reportRuntime(launch)
+	return nil
 }

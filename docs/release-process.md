@@ -33,7 +33,7 @@ Both make targets run it. It needs to run as a normal user, with `git`, `go`, `p
 4. **verify:** each archive against its `.sha256`, and `release.txt` version, platform and both commits.
 5. **smoke:** isolated and offline, for the bundle native to the machine running it:
    - `install-ok.sh` into a private prefix, then `ok version`;
-   - a second install is refused;
+   - a repeat with `--upgrade` verifies the installed package and keeps it active;
    - `ok config init` without `--yes` is refused; with `--yes` it saves to an isolated file;
    - `ok config show` (text and `-o json`);
    - `ok cluster plan`.

@@ -17,6 +17,7 @@ import (
 
 	"github.com/openkubes/ok-cluster/internal/cliux"
 	"github.com/openkubes/ok-cluster/internal/installerrelease"
+	"github.com/openkubes/ok-cluster/internal/lifecycle"
 )
 
 const byohTestCommit = "0123456789abcdef0123456789abcdef01234567"
@@ -205,7 +206,8 @@ func TestByohUpFromRequiresExplicitDistinctDevelopmentDigests(t *testing.T) {
 	to := "sha256:" + strings.Repeat("b", 64)
 	base := []string{"--workspace", "/lab/workload", "--release", to}
 	for _, args := range [][]string{
-		append(append([]string{}, base...), "--from", from),
+		{"--release", to, "--from", from},
+		append(append([]string{}, base...), "--from", from, "--yes"),
 		append(append([]string{}, base...), "--dev", "/lab/runtime", "--from", "not-a-digest"),
 		append(append([]string{}, base...), "--dev", "/lab/runtime", "--from", to),
 	} {
@@ -217,6 +219,35 @@ func TestByohUpFromRequiresExplicitDistinctDevelopmentDigests(t *testing.T) {
 	got, err := parseByohFlags("ok up", args, io.Discard, false)
 	if err != nil || got.from != from || got.release != to {
 		t.Fatalf("unexpected development recovery flags: %+v, %v", got, err)
+	}
+	got, err = parseByohFlags("ok up", append(base[:len(base):len(base)], "--from", from), io.Discard, false)
+	if err != nil || got.from != from || got.release != to || got.yes {
+		t.Fatalf("unexpected signed recovery flags: %+v, %v", got, err)
+	}
+}
+
+func TestByohDevelopmentUpgradeRequiresIsolatedSession(t *testing.T) {
+	args := []string{"--dev", "/nonexistent/ok-runtime", "--release", "sha256:" + strings.Repeat("a", 64),
+		"--workspace", "/nonexistent/ok-workload"}
+	for _, action := range []string{"upgrade check", "upgrade run", "upgrade verify"} {
+		t.Run(action, func(t *testing.T) {
+			launch := func(installerrelease.Launch, string, io.Reader, io.Writer, io.Writer) error {
+				t.Fatal("started an upgrade outside an authenticated development session")
+				return nil
+			}
+			err := runByohSingleWith(action, args, nil, io.Discard, io.Discard, launch)
+			if err == nil || strings.Contains(err.Error(), "outside the functional development lifecycle") {
+				t.Fatalf("expected the development-session preflight, got %v", err)
+			}
+		})
+	}
+}
+
+func TestDevelopmentClusterAddRequiresIsolatedSession(t *testing.T) {
+	flags := byohFlags{dev: "/nonexistent/ok-runtime", workspace: "/nonexistent/ok-workload"}
+	_, err := newByohRun("ok cluster add", flags, nil, nil, io.Discard, io.Discard)
+	if err == nil || strings.Contains(err.Error(), "outside the functional development lifecycle") {
+		t.Fatalf("expected the development-session preflight, got %v", err)
 	}
 }
 
@@ -304,6 +335,57 @@ func TestByohStatusRecoverAndDownUseOKLabTargetsPerWorkspaceKind(t *testing.T) {
 				t.Fatalf("%s %s output: %q", kind, command, out.String())
 			}
 		}
+	}
+}
+
+func TestProtectedUpgradeProgressNumbersPhasesAndGroupsNodes(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	var out bytes.Buffer
+	run, err := newByohRun("ok upgrade", byohFlags{}, nil, nil, &out, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer run.log.Close()
+	view := &eventView{r: run, name: "upgrade-run", started: time.Now(),
+		steps: []string{"prepare", "upgrade-control-plane", "upgrade-workers", "verify", "close"}}
+	emit := func(step, phase, message string) {
+		t.Helper()
+		details, err := json.Marshal(map[string]string{"upgrade_phase": phase})
+		if err != nil {
+			t.Fatal(err)
+		}
+		view.handle(lifecycle.Event{Code: "WORKLOAD_UPGRADE_PROGRESS", Level: "OK",
+			Step: step, Message: message, Details: details})
+	}
+	emit("prepare", "", "Prepare protected upgrade")
+	emit("start", "upgrade-control-plane", "Check control-plane gates")
+	emit("host", "upgrade-control-plane", "Upgrade cp-1")
+	emit("start", "upgrade-control-plane", "Renew control-plane grant")
+	emit("host", "upgrade-control-plane", "Upgrade cp-2")
+	emit("host", "upgrade-control-plane", "Upgrade cp-3")
+	emit("start", "upgrade-workers", "Check worker gates")
+	emit("host", "upgrade-workers", "Upgrade worker")
+	emit("verify", "", "Verify versions, identities and protection")
+	emit("close", "", "Close temporary grants")
+
+	want := []string{
+		"[1/5] Prepare protected upgrade",
+		"[2/5] Upgrade control planes", "  ↳ Check control-plane gates", "  ↳ Upgrade cp-1",
+		"  ↳ Renew control-plane grant", "  ↳ Upgrade cp-2", "  ↳ Upgrade cp-3",
+		"[3/5] Upgrade workers", "  ↳ Check worker gates", "  ↳ Upgrade worker",
+		"[4/5] Verify versions, identities and protection",
+		"[5/5] Close temporary grants",
+	}
+	remaining := out.String()
+	for _, line := range want {
+		if strings.Count(out.String(), line) != 1 {
+			t.Fatalf("want exactly one %q in %q", line, out.String())
+		}
+		_, after, ok := strings.Cut(remaining, line)
+		if !ok {
+			t.Fatalf("%q is out of order in %q", line, out.String())
+		}
+		remaining = after
 	}
 }
 
@@ -436,6 +518,7 @@ func TestByohLifecycleParityWithOKLabOperatorTargets(t *testing.T) {
 		{[]string{"scale-out"}, wl, "scale-out", ""},
 		{[]string{"reset"}, wl, "reset", ""},
 		{[]string{"upgrade"}, wl, "upgrade", ""},
+		{[]string{"pivot-plan"}, wl, "pivot-plan", ""},
 		{[]string{"recover"}, wl, "recover", ""},
 		{[]string{"down"}, wl, "destroy", ""},
 	}

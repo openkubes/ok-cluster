@@ -44,9 +44,14 @@ observed only through its event stream (`internal/lifecycle`):
 - The engine's stdout and stderr go to the technical log only. The CLI renders the events.
 - `LIFECYCLE_PLAN`: the complete bound plan is shown (operation, role, release, scope, changes, warnings, protections,
   prerequisites, expiry).
-- `AUTHORIZATION_REQUIRED`: the CLI reads one line from the controlling terminal (`/dev/tty`) and relays exactly that
-  line to the engine. The engine alone accepts exact `ok`. Without a terminal, stdin is closed and the engine declines.
-  The CLI never generates `ok`, has no `--yes`, and never carries an authorization from one plan to another.
+- For a mutating `ok up`, `ok upgrade run` or `ok down` with the v1.2.0 runtime, Production Mode shows the verified plan
+  and asks for one `ok` on the controlling terminal. Pass `--yes` to approve that operation explicitly without a
+  terminal. Both paths authorize the same operation scope and stop if it changes materially. Development Mode requires
+  a verified development session and prompts zero times. Initialization, read-only status and immediate grant closure
+  require no lifecycle confirmation.
+- Kubernetes API auditing and durable, integrity-checked evidence on the audited hosts are required in both modes.
+  An explicitly configured external collector adds independent off-host retention and retains the existing pinning and
+  verification requirements. The local default relies on the audited hosts remaining available.
 - Success requires all of the following: a gapless, valid stream ending in `LIFECYCLE_RESULT` with outcome `success`;
   an identical `result.json`; and process exit status 0. A missing stream, a missing result, a gap or any
   inconsistency is `[FAIL]`. `stopped` and `interrupted` are `[STOP]`. Every failure shows the run directory and the

@@ -14,6 +14,7 @@ import (
 	"github.com/openkubes/ok-cluster/internal/cliux"
 	"github.com/openkubes/ok-cluster/internal/installerrelease"
 	"github.com/openkubes/ok-cluster/internal/lifecycle"
+	"gopkg.in/yaml.v3"
 )
 
 type installationDriver struct {
@@ -23,6 +24,7 @@ type installationDriver struct {
 	management string
 	workload   string
 	target     string
+	handoff    string
 }
 
 func newInstallationDriver(ctx context.Context, name, path string, p installationProfile, flags byohFlags,
@@ -56,7 +58,16 @@ func runInstallationCommand(ctx context.Context, name string, args []string, std
 		return err
 	}
 	prefs := byohFlags{}
+	var handoff string
 	for _, arg := range args {
+		if value, ok := strings.CutPrefix(arg, "--handoff-to="); ok {
+			if name != "down" || p.DevelopmentRuntime != "" || handoff != "" ||
+				!releaseDigest.MatchString(value) || value == p.Release {
+				return errors.New("--handoff-to requires one different signed release for installation teardown")
+			}
+			handoff = value
+			continue
+		}
 		switch arg {
 		case "--json":
 			prefs.json = true
@@ -64,6 +75,11 @@ func runInstallationCommand(ctx context.Context, name string, args []string, std
 			prefs.verbose = true
 		case "--debug":
 			prefs.debug = true
+		case "--yes":
+			if !acceptsLifecycleYes(name) {
+				return fmt.Errorf("--yes is not available for ok %s", name)
+			}
+			prefs.yes = true
 		default:
 			return fmt.Errorf("unsupported installation flag %q", arg)
 		}
@@ -80,6 +96,10 @@ func runInstallationCommand(ctx context.Context, name string, args []string, std
 		return err
 	}
 	defer driver.run.close()
+	if handoff != "" && prefs.yes {
+		return errors.New("the signed teardown handoff requires interactive approval")
+	}
+	driver.handoff = handoff
 	switch name {
 	case "up":
 		return driver.up()
@@ -88,6 +108,28 @@ func runInstallationCommand(ctx context.Context, name string, args []string, std
 	case "recover":
 		return driver.recover()
 	case "down":
+		profiles, err := filepath.Glob(filepath.Join(filepath.Dir(path), "cluster-*.json"))
+		if err != nil {
+			return err
+		}
+		if len(profiles) != 0 {
+			return errors.New("this installation has additional workloads; use ok down --cluster <name> to choose one")
+		}
+		declarations, err := readInstallationFile(filepath.Join(driver.management, "hosts.yaml"), 0o077, maxInstallationInventory)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err == nil {
+			var inputs struct {
+				Workloads map[string]any
+			}
+			if err := yaml.Unmarshal(declarations, &inputs); err != nil {
+				return fmt.Errorf("cannot verify the workload scope: %w", err)
+			}
+			if len(inputs.Workloads) > 1 {
+				return errors.New("this installation declares several workloads; use ok down --cluster <name> to choose one")
+			}
+		}
 		return driver.down()
 	default:
 		return fmt.Errorf("unsupported installation command %q", name)
@@ -110,15 +152,27 @@ func (d *installationDriver) prepare(args []string) (installerrelease.Launch, er
 	return launch, nil
 }
 
+func (d *installationDriver) prepareHandoff() (installerrelease.Launch, error) {
+	original := d.run.release
+	d.run.release = d.handoff
+	defer func() { d.run.release = original }()
+	return d.prepare(nil)
+}
+
 func (d *installationDriver) step(dir, name, label string, quiet bool, args ...string) (*lifecycle.Result, error) {
 	if err := d.ctx.Err(); err != nil {
 		return nil, err
 	}
-	launch, err := d.prepare(nil)
+	prepare, target := d.prepare, name
+	if name == "destroy" && dir == d.workload && d.handoff != "" {
+		prepare, target = func(_ []string) (installerrelease.Launch, error) { return d.prepareHandoff() }, "destroy-from-release"
+		args = append(args, "ORIGINAL_RELEASE="+d.run.release)
+	}
+	launch, err := prepare(nil)
 	if err != nil {
 		return nil, err
 	}
-	launch.Args = append([]string{"--no-print-directory", "-f", filepath.Join(launch.Dir, "oklab", "Makefile"), name}, args...)
+	launch.Args = append([]string{"--no-print-directory", "-f", filepath.Join(launch.Dir, "oklab", "Makefile"), target}, args...)
 	if name == "init" {
 		dir = filepath.Join(launch.Dir, "oklab")
 	}
@@ -127,12 +181,25 @@ func (d *installationDriver) step(dir, name, label string, quiet bool, args ...s
 	launch.Env = slices.DeleteFunc(launch.Env, func(setting string) bool {
 		key, _, _ := strings.Cut(setting, "=")
 		return key == "OKLAB_WORKSPACE" || key == "OKC_INIT_WORKSPACE" || key == "OKC_INSTALLATION_PROFILE" ||
+			key == "OKC_INSTALLATION_ORIGINAL" ||
 			key == guidedConfirmationEnv
 	})
 	if d.run.guided != nil {
+		if launchRuntime(launch.Env) != d.run.guided.runtimeFor(guidedStep(name, filepath.Base(dir), d.run.guided)) || !d.run.guided.inputsMatch() {
+			return nil, d.run.stop(errors.New("the approved installation inputs or runtime changed"))
+		}
 		launch.Env = append(launch.Env, guidedConfirmationEnv+"="+guidedConfirmation)
 	}
+	guided := d.run.guided
+	next := -1
+	if guided != nil && guided.nextIs(guidedStep(name, filepath.Base(dir), guided)) {
+		next = guided.next
+	}
 	result, err := d.run.engine(launch, dir, name, label, quiet)
+	if err == nil && next >= 0 && guided.next == next {
+		// The engine verified that this approved step was already complete.
+		guided.next++
+	}
 	if err == nil {
 		err = d.ctx.Err()
 	}
@@ -180,6 +247,15 @@ func (d *installationDriver) report(message string, fields map[string]string) {
 	d.run.ui.Emit(cliux.Event{Status: cliux.OK, Message: message, Fields: fields})
 }
 
+func (d *installationDriver) reportRuntime(launch installerrelease.Launch) {
+	record := launch.Record
+	name := installationContextName(d.profile)
+	d.report(fmt.Sprintf("Context %s · CLI %s · runtime %s %s · OKLab %s",
+		name, version, record.Version, record.IndexDigest, record.OKLabCommit),
+		map[string]string{"context": name, "cli": version, "version": record.Version,
+			"release": record.IndexDigest, "oklab": record.OKLabCommit})
+}
+
 func (d *installationDriver) initialize() error {
 	state, err := d.state()
 	if err != nil {
@@ -191,13 +267,48 @@ func (d *installationDriver) initialize() error {
 			return err
 		}
 	case "removed":
-		d.report("This installation has a verified teardown. Its receipts are retained.", map[string]string{"target": d.target})
+		d.report("This installation has a verified teardown. Start another with ok init --context <new-name>.",
+			map[string]string{"target": d.target})
 		return nil
 	case "tearing-down":
 		return d.run.stop(errors.New("this installation has an interrupted teardown; run ok recover"))
 	}
 	d.report("Installation configured for "+d.target+". Run ok up to install Kubernetes.", map[string]string{"target": d.target})
 	return nil
+}
+
+func (d *installationDriver) inspectEarlierTeardown(p installationProfile, prefs byohFlags) (bool, error) {
+	if p.DevelopmentRuntime != "" || !releaseDigest.MatchString(defaultInstallerDigest) || p.Release == defaultInstallerDigest {
+		return false, nil
+	}
+	if _, err := os.Lstat(filepath.Join(d.management, "mgmt", "teardown")); errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	// A marker only selects the read-only inspection. OKLab must authenticate
+	// the original release, workspace and receipt before it can report removal.
+	original := p.Release
+	p.Release = defaultInstallerDigest
+	if err := ensureInstallationRuntime(p, d.run.stdout, prefs.json, nil); err != nil {
+		return false, err
+	}
+	inspector, err := newInstallationDriver(d.ctx, "init", d.profile, p, prefs, d.run.stdin, d.run.stdout, d.run.stderr)
+	if err != nil {
+		return false, err
+	}
+	defer inspector.run.close()
+	result, err := inspector.step(d.management, "installation-retired", "Verify earlier teardown evidence", true,
+		"INSTALLATION_PROFILE="+d.profile, "ORIGINAL_RELEASE="+original)
+	if err != nil {
+		return false, err
+	}
+	if result == nil || result.Installation == nil || result.Installation.Management != "removed" {
+		return false, errors.New("the engine did not verify the earlier management teardown")
+	}
+	d.report("This installation has a verified teardown. Start another with ok init --context <new-name>.",
+		map[string]string{"target": d.target})
+	return true, nil
 }
 
 func (d *installationDriver) up() error {
@@ -213,11 +324,15 @@ func (d *installationDriver) up() error {
 		if err := d.initWorkspace(d.management, ""); err != nil {
 			return err
 		}
+		state, err = d.state()
+		if err != nil {
+			return err
+		}
 	case "configured", "bootstrapping", "ready":
 	case "tearing-down":
 		return d.run.stop(errors.New("management teardown has an open receipt; run ok recover"))
 	case "removed":
-		return d.run.stop(errors.New("this installation was removed; its workspaces contain the archived evidence"))
+		return d.run.stop(errors.New("this installation was removed; start another with ok init --context <new-name>"))
 	default:
 		return d.run.stop(errors.New("the engine reported an unknown management state"))
 	}
@@ -230,6 +345,17 @@ func (d *installationDriver) up() error {
 	defer func() { d.run.guided = nil }()
 	if err := d.targetStep(d.management, "bootstrap", "Management bootstrap"); err != nil {
 		return err
+	}
+	if d.run.guided != nil {
+		verified, err := d.state()
+		if err != nil {
+			return err
+		}
+		if verified.Management != "ready" || verified.ManagementUID == "" ||
+			(d.run.guided.managementUID != "" && d.run.guided.managementUID != verified.ManagementUID) {
+			return d.run.stop(errors.New("management identity differs from the approved installation"))
+		}
+		d.run.guided.managementUID = verified.ManagementUID
 	}
 	if !state.Authority {
 		if err := d.prepareAuthority(); err != nil {
@@ -251,7 +377,9 @@ func (d *installationDriver) up() error {
 			if err != nil {
 				return err
 			}
-			d.run.guided.managementUID = verified.ManagementUID
+			if d.run.guided.managementUID != verified.ManagementUID {
+				return d.run.stop(errors.New("management identity changed during the approved installation"))
+			}
 			if err := d.run.guided.track(d.workload, "day0.yaml", "cluster.yaml", "inventory.yaml"); err != nil {
 				return d.run.stop(err)
 			}
@@ -266,6 +394,11 @@ func (d *installationDriver) up() error {
 		if err := d.run.writeBinding(d.workload, *result.AdministratorBinding, true); err != nil {
 			return err
 		}
+		if d.run.guided != nil {
+			if err := d.run.guided.track(d.workload, "day0.yaml"); err != nil {
+				return d.run.stop(err)
+			}
+		}
 		state, err = d.state()
 		if err != nil {
 			return err
@@ -273,11 +406,11 @@ func (d *installationDriver) up() error {
 		if state.Workload != "authorized" {
 			return d.run.stop(errors.New("the administrator binding was not transferred; run ok up to continue"))
 		}
-		if d.run.guided != nil && state.ManagementUID == d.run.guided.managementUID {
-			d.run.guided.slotUID = state.SlotUID
-			if err := d.run.guided.track(d.workload, "day0.yaml"); err != nil {
-				return d.run.stop(err)
+		if d.run.guided != nil {
+			if state.ManagementUID != d.run.guided.managementUID || state.SlotUID == "" {
+				return d.run.stop(errors.New("the authorized workload does not bind the original management and slot"))
 			}
+			d.run.guided.slotUID = state.SlotUID
 		}
 	case "authorized", "installing", "protected":
 	default:
@@ -310,6 +443,11 @@ func (d *installationDriver) prepareAuthority() error {
 }
 
 func (d *installationDriver) status() error {
+	launch, err := d.prepare(nil)
+	if err != nil {
+		return err
+	}
+	d.reportRuntime(launch)
 	state, err := d.state()
 	if err != nil {
 		return err
@@ -356,6 +494,10 @@ func (d *installationDriver) down() error {
 	if err != nil {
 		return err
 	}
+	if d.handoff != "" && (state.Management != "ready" || state.ConfirmationPlan != guidedConfirmation ||
+		(state.Workload != "protected" && state.Workload != "tearing-down")) {
+		return d.run.stop(errors.New("the signed handoff requires the original protected workload and ready management"))
+	}
 	switch state.Management {
 	case "absent", "configured":
 		d.report("No installed resources are recorded for "+d.target, nil)
@@ -368,6 +510,15 @@ func (d *installationDriver) down() error {
 	case "ready":
 		switch state.Workload {
 		case "protected", "tearing-down":
+			if d.run.dev == "" && state.ConfirmationPlan == guidedConfirmation {
+				if err := d.targetStep(d.management, "lifecycle-status", "Verify management identity before teardown"); err != nil {
+					return err
+				}
+				if err := d.beginGuidedTeardown(state); err != nil {
+					return d.run.stop(err)
+				}
+				defer func() { d.run.guided = nil }()
+			}
 			if err := d.targetStep(d.workload, "destroy", "Tear down workload "+d.target); err != nil {
 				return err
 			}

@@ -701,6 +701,43 @@ func runContext(ctx context.Context, arguments []string, stdout, stderr io.Write
 }
 
 func dispatchContext(ctx context.Context, arguments []string, stdout, stderr io.Writer) error {
+	if len(arguments) >= 1 && arguments[0] == "context" {
+		return runInstallationContext(arguments[1:], stdout)
+	}
+	if len(arguments) >= 2 && arguments[0] == "cluster" && arguments[1] == "add" {
+		return runInstallationAdd(ctx, arguments[2:], os.Stdin, stdout, stderr)
+	}
+	if len(arguments) >= 1 && hasFlag(arguments[1:], "--cluster") {
+		if action, rest, ok := byohCommand(arguments); ok && arguments[0] == "upgrade" {
+			return runNamedInstallationCommand(ctx, action, rest, os.Stdin, stdout, stderr)
+		}
+		switch arguments[0] {
+		case "status", "down", "recover", "up", "kubeconfig":
+			return runNamedInstallationCommand(ctx, arguments[0], arguments[1:], os.Stdin, stdout, stderr)
+		}
+	}
+	if len(arguments) >= 1 && !hasFlag(arguments[1:], "--workspace") &&
+		!hasFlag(arguments[1:], "--topology") && !hasFlag(arguments[1:], "--dev") {
+		action, rest := arguments[0], arguments[1:]
+		if action == "upgrade" {
+			if resolved, args, ok := byohCommand(arguments); ok {
+				action, rest = resolved, args
+			}
+		}
+		switch {
+		case action == "up", action == "down", action == "status", action == "recover",
+			action == "kubeconfig", action == "upgrade", strings.HasPrefix(action, "upgrade "):
+			active, err := activeInstallationContext()
+			if err != nil {
+				return err
+			}
+			_, scope, _ := splitInstallationSelection(active)
+			if scope != "" {
+				selected := append(append([]string(nil), rest...), "--cluster", scope)
+				return runNamedInstallationCommand(ctx, action, selected, os.Stdin, stdout, stderr)
+			}
+		}
+	}
 	if len(arguments) >= 1 && arguments[0] == "up" && routeByoh(arguments[1:]) {
 		return runByohUp(arguments[1:], os.Stdin, stdout, stderr)
 	}
