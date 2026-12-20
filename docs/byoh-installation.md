@@ -1,6 +1,10 @@
-# Install OpenKubes on your Ubuntu VMs
+# Install OpenKubes on your Ubuntu hosts
 
-Install the approved OK CLI for macOS ARM64, Linux AMD64 or Linux ARM64. Prepare an Ubuntu 24.04 management VM and two Ubuntu BYOH hosts, one control plane and one worker. The operator needs OpenSSH and jq on PATH, noninteractive root SSH to the prepared hosts and the existing audit collector, and access to both private Kubernetes API addresses on TCP 6443. Obtain each server's ED25519 SHA-256 fingerprint independently, for example from its VM console.
+For the shortest single- and multicluster setup, see the [BYOH quickstart](byoh-quickstart.md).
+
+Install the approved OK CLI for macOS ARM64, Linux AMD64 or Linux ARM64. Run `install-ok.sh --archive <archive> --sha256 <trusted-sha256> --link` to install and activate it. Use `--upgrade` to activate a verified bundle over an existing managed CLI. The same verified package can be installed and activated again. For CLI rollback, run `--upgrade` with the previous archive and its independently obtained SHA-256. Run `ok version` to confirm which CLI your shell is using.
+
+Prepare an Ubuntu 24.04 management host and two Ubuntu BYOH hosts, one control plane and one worker. The operator needs OpenSSH and jq on PATH, noninteractive root SSH to the prepared hosts and the audit collector, and access to the private Kubernetes API addresses. Obtain each ED25519 SHA-256 fingerprint independently, for example from a VM console, the bare-metal provisioning console or an approved inventory.
 
 ```text
 ok init
@@ -9,9 +13,27 @@ ok status
 ok down
 ```
 
-`ok init` verifies the version-pinned runtime and saves an owner-only installation configuration. For a fresh guided installation with a compatible runtime, `ok up` presents one plan to the operator acting in both the management administrator and workload operator roles. Review the pinned hosts, audit destination and operations before entering `ok`. If a step needs a reboot, recovery or a changed scope, the CLI presents the separate approval. Operators working in separate roles can use the existing management and workload commands for their own workspaces.
+`ok init` selects the exact signed runtime shipped by reference with the CLI. It verifies and reuses a local copy or fetches that digest from the OpenKubes registry. A saved installation always uses its original runtime binding. For a fresh guided two-host installation with a compatible runtime, `ok up` presents one plan to the operator acting in both the management administrator and workload operator roles. Review the pinned hosts, audit destination and operations before entering `ok`. A reboot, recovery or changed scope has its own approval.
 
-A repeat verifies an existing installation. Use `ok recover` when an operation was interrupted and keep its workspaces and receipts. Recovery needs the original lifecycle result and matching receipts. If OKLab stops at a missing result, preserve the original evidence for reconciliation. `ok down` asks for the workload teardown and then the management teardown. The underlying VMs and retained audit evidence remain available.
+A repeat verifies or resumes the selected installation. Use `ok recover` when a lifecycle operation was interrupted and preserve the original receipts. After verified teardown, use `ok init --context <new-name>` to begin a clean installation with the current CLI's runtime. Use `ok context` to list contexts, `ok context use <name>` to select one and `ok context paths` to inspect its saved inputs, runtime, logs and evidence. Earlier installations remain selectable as `default`. The user configuration holds the active context. Each workspace retains its reviewed input snapshot and receipts. New workspaces reuse Python and PyYAML from their authenticated immutable runtime.
+
+On macOS, enter a reachable Linux audit collector with a persistent archive directory. On Linux, `ok init --audit-local` can use the Linux operator host via independently pinned root SSH to localhost. The collector stays separate from the management host and BYOH pool. Retain the archive when retiring a cluster.
+
+## Use an existing inventory
+
+```sh
+ok init --context edge --inventory hosts.yaml
+ok up
+ok status
+```
+
+Use the native OKLab `hosts.yaml` sections `hosts`, `workloads` and `listeners`. The wizard asks for the workload name, management identity and audit settings. It takes the host addresses, ED25519 fingerprints and reboot policies from the reviewed file. `--file installation.json` can also supply the wizard inputs. Omit `control_plane` and `worker` from the JSON when passing `--inventory`.
+
+The host catalog can include spares and several workload assignments. OKLab verifies catalog identities before admitting them to Reservation Authority. Only the selected workload's pool is enrolled and provisioned. The inventory may use stable asset IDs and optionally pinned machine IDs for VM or bare-metal hosts. Exporters such as OK-VM or OpenTofu can supply the native file when they have independently authenticated fingerprints.
+
+Use the workload name as its listener ID in inventories with several workloads and external endpoints. The first alias of that listener is the API endpoint. With independently named listeners, the CLI uses an unambiguous control-plane address match, or the sole endpoint for a single-workload inventory. Use `ok cluster add <name>` to install another saved assignment. Review the native management and workload approvals during inventory-based installation. Tear down individual workloads with `ok down --cluster <name>`, then management with `ok down --cluster management`.
+
+## Use a private JSON file
 
 For repeatable setup, save the following as a private JSON file and run `ok init --file installation.json`. Replace the addresses, exact Linux hostnames and independently verified fingerprints. Set a host's `reboot` field to true to let OKLab include a required reboot in its host preparation plan. `destroy_without_backup` explicitly selects the existing teardown policy for this fresh installation. Review the data-loss warning in the later teardown plan before giving approval.
 

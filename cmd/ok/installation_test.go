@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -93,14 +94,210 @@ func testInstallationProfile() installationProfile {
 	}
 }
 
+func TestInstallationContextsKeepRuntimeBindingsAndEvidenceSeparate(t *testing.T) {
+	first := installByohRelease(t, true, lifecycle.EngineMarkerFile, "oklab/lib/installation.py")
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
+	legacy, err := installationProfilePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := testInstallationProfile()
+	p.Release = "sha256:" + strings.Repeat("3", 64)
+	if err := prepareInstallationDirectory(filepath.Dir(legacy), ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := publishInstallation(legacy, p); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(filepath.Dir(legacy), "teardown-evidence")
+	if err := os.WriteFile(archive, []byte("retained"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	original, err := os.ReadFile(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fresh := p
+	fresh.Release = first
+	fresh.Management.Fingerprint = "SHA256:" + strings.Repeat("Z", 43)
+	next, err := installationProfileFor("next")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareInstallationDirectory(filepath.Dir(next), ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := publishInstallation(next, fresh); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	if err := runInstallationContext([]string{"use", "next"}, &output); err != nil {
+		t.Fatalf("new context: %v\n%s", err, &output)
+	}
+	active, err := installationProfilePath()
+	if err != nil || active == legacy || installationContextName(active) != "next" {
+		t.Fatalf("new context not active: %s %v", active, err)
+	}
+	got, err := readInstallation(active)
+	if err != nil || got.Release != first || got.Management.Fingerprint != fresh.Management.Fingerprint {
+		t.Fatalf("new profile was not independently pinned: %+v %v", got, err)
+	}
+	for path, want := range map[string][]byte{legacy: original, archive: []byte("retained")} {
+		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("historical state changed at %s: %v", path, err)
+		}
+	}
+	if err := runInstallationContext([]string{"paths"}, &output); err != nil ||
+		!strings.Contains(output.String(), "Verified runtime:") || !strings.Contains(output.String(), "Saved inputs: "+active) {
+		t.Fatalf("cannot inspect context paths: %v\n%s", err, &output)
+	}
+	if err := activateInstallationContext("default"); err != nil {
+		t.Fatal(err)
+	}
+	if active, err := installationProfilePath(); err != nil || active != legacy {
+		t.Fatalf("cannot select original context: %s %v", active, err)
+	}
+	if _, err := installationProfileFor("../escape"); err == nil {
+		t.Fatal("accepted a context outside the installation state")
+	}
+}
+
+func TestActiveInstallationRoutesExplicitApproval(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
+	t.Setenv("OK_CONTEXT", "")
+	t.Setenv("PATH", filepath.Join(root, "empty-path"))
+	path, err := installationProfileFor("protected")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareInstallationDirectory(filepath.Dir(path), ""); err != nil {
+		t.Fatal(err)
+	}
+	profile := testInstallationProfile()
+	profile.Release = "sha256:" + strings.Repeat("3", 64)
+	if err := publishInstallation(path, profile); err != nil {
+		t.Fatal(err)
+	}
+	if err := activateInstallationContext("protected"); err != nil {
+		t.Fatal(err)
+	}
+	up := canonicalProductArguments([]string{"up", "--yes"})
+	var output bytes.Buffer
+	if err := dispatchContext(context.Background(), up, &output, &output); err == nil ||
+		!strings.Contains(output.String()+" "+err.Error(), "ok up requires jq on the operator's PATH") {
+		t.Fatalf("explicit approval did not reach the installation driver's preflight: %v\n%s", err, &output)
+	}
+	if err := dispatchContext(context.Background(), []string{"status", "--yes"}, io.Discard, io.Discard); err == nil ||
+		err.Error() != "--yes is not available for ok status" {
+		t.Fatalf("read-only status unexpectedly accepted approval: %v", err)
+	}
+}
+
+func TestSharedManagementWorkloadContextsRejectSiblingAndManagementTargets(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
+	primary, err := installationProfileFor("shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareInstallationDirectory(filepath.Dir(primary), ""); err != nil {
+		t.Fatal(err)
+	}
+	a := testInstallationProfile()
+	a.Name, a.Release = "workload-a", "sha256:"+strings.Repeat("3", 64)
+	b := a
+	b.Name = "workload-b"
+	second := filepath.Join(filepath.Dir(primary), "cluster-workload-b.json")
+	for path, profile := range map[string]installationProfile{primary: a, second: b} {
+		if err := publishInstallation(path, profile); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var output bytes.Buffer
+	for scope, path := range map[string]string{"workload-a": primary, "workload-b": second} {
+		if err := runInstallationContext([]string{"use", "shared/" + scope}, &output); err != nil {
+			t.Fatal(err)
+		}
+		if selected, actual, err := selectedInstallationProfile(); err != nil || actual != scope || selected != path {
+			t.Fatalf("selected %q, %q: %v", selected, actual, err)
+		}
+		for _, cluster := range []string{"workload-a", "workload-b", "management"} {
+			if cluster == scope {
+				continue
+			}
+			for _, action := range []string{"up", "down", "status", "recover", "upgrade verify", "kubeconfig"} {
+				args := append(strings.Fields(action), "--cluster", cluster)
+				if err := run(args, &output, &output); err == nil || !strings.Contains(err.Error(), "active workload context selects") {
+					t.Fatalf("%s unexpectedly reached lifecycle dispatch: %v", strings.Join(args, " "), err)
+				}
+			}
+		}
+	}
+	for _, invalid := range []string{"shared/missing", "shared/management", "shared/../workload-b"} {
+		if err := activateInstallationContext(invalid); err == nil {
+			t.Fatalf("selected invalid workload context %q", invalid)
+		}
+	}
+	if err := runInstallationContext(nil, &output); err != nil ||
+		!strings.Contains(output.String(), "shared/workload-a · workload context") ||
+		!strings.Contains(output.String(), "shared/workload-b · workload context") {
+		t.Fatalf("cannot list workload contexts: %v\n%s", err, &output)
+	}
+	if err := activateInstallationContext("shared/workload-b"); err != nil {
+		t.Fatal(err)
+	}
+	b.Management.APIAddress = "192.0.2.99"
+	if err := writeInstallationJSON(second, b, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := selectedInstallationProfile(); err == nil || !strings.Contains(err.Error(), "no longer matches") {
+		t.Fatalf("accepted shared management identity drift: %v", err)
+	}
+}
+
+func TestInventoryWizardRetainsDigestWithoutRepromptingForHosts(t *testing.T) {
+	p := testInstallationProfile()
+	p.ControlPlane, p.Worker, p.Collector = installationMachine{}, installationMachine{}, nil
+	p.InventorySHA256 = guidedDigest([]byte("provided native inventory"))
+	input := strings.Join([]string{p.Name, p.Management.APIAddress, "", p.Management.Fingerprint, ""}, "\n")
+	var output bytes.Buffer
+	got, err := promptInstallationWithDraft(context.Background(), strings.NewReader(input), &output, p, func(draft installationProfile) error {
+		if draft.InventorySHA256 != p.InventorySHA256 {
+			t.Fatal("draft lost the inventory snapshot binding")
+		}
+		return nil
+	})
+	if err != nil || !sameInstallation(got, p) || strings.Contains(output.String(), "Control-plane Linux hostname") ||
+		strings.Contains(output.String(), "Type ok") || strings.Contains(output.String(), "Type yes") ||
+		strings.Contains(output.String(), "Audit collector SSH") {
+		t.Fatalf("inventory wizard produced %+v: %v\n%s", got, err, &output)
+	}
+}
+
 func TestInstallationWizardAndPrivateConfiguration(t *testing.T) {
 	p := testInstallationProfile()
 	input := strings.Join([]string{p.Name, p.Management.APIAddress, "", p.Management.Fingerprint,
 		p.ControlPlane.Hostname, p.ControlPlane.Address, p.ControlPlane.Fingerprint,
 		p.Worker.Hostname, p.Worker.Address, p.Worker.Fingerprint,
-		p.Collector.SSHHost, p.Collector.Fingerprint, "", "", "yes", "ok", ""}, "\n")
+		p.Collector.SSHHost, p.Collector.Fingerprint, "", "", ""}, "\n")
 	var output bytes.Buffer
-	got, err := promptInstallation(context.Background(), strings.NewReader(input), &output)
+	got, err := promptInstallationWithDraft(context.Background(), strings.NewReader(input), &output,
+		installationProfile{Collector: &installationCollector{}}, func(installationProfile) error { return nil })
 	if err != nil || !sameInstallation(got, p) {
 		t.Fatalf("wizard produced %+v: %v\n%s", got, err, &output)
 	}
@@ -229,4 +426,99 @@ func TestInstallationOrchestratesExistingTargets(t *testing.T) {
 	check(driver.recover, "installation-info", "up")
 	check(driver.down, "installation-info", "destroy", "destroy")
 	check(driver.down, "installation-info")
+}
+
+func TestInstallationWizardRetainsPartialInputs(t *testing.T) {
+	p := testInstallationProfile()
+	p.Collector = nil
+	draft := filepath.Join(t.TempDir(), "draft.json")
+	input := strings.Join([]string{p.Name, p.Management.APIAddress, "", p.Management.Fingerprint, ""}, "\n")
+	save := func(value installationProfile) error { return writeInstallationJSON(draft, value, true) }
+	if _, err := promptInstallationWithDraft(context.Background(), strings.NewReader(input), io.Discard, installationProfile{}, save); !errors.Is(err, io.EOF) {
+		t.Fatalf("expected interruption, got %v", err)
+	}
+	var saved installationProfile
+	if err := readInstallationJSON(draft, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved.Name != p.Name || saved.Management != p.Management || saved.ControlPlane.Hostname != "" {
+		t.Fatalf("unexpected draft: %+v", saved)
+	}
+	resume := strings.Join([]string{"", "", "", "", p.ControlPlane.Hostname, p.ControlPlane.Address, p.ControlPlane.Fingerprint,
+		p.Worker.Hostname, p.Worker.Address, p.Worker.Fingerprint, "", ""}, "\n")
+	if got, err := promptInstallationWithDraft(context.Background(), strings.NewReader(resume), io.Discard, saved, save); err != nil || !sameInstallation(got, p) {
+		t.Fatalf("resumed wizard produced %+v: %v", got, err)
+	}
+}
+
+func TestNamedWorkloadRejectsForeignWorkspace(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := installationDriver{profile: filepath.Join(root, "profile.json"), management: filepath.Join(root, "management")}
+	ws := filepath.Join(root, "second")
+	if err := os.Mkdir(ws, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(ws, "day0.yaml")
+	write := func(management string) {
+		t.Helper()
+		if err := os.WriteFile(config, []byte("kind: workload\nlab: second\nmanagement:\n  workspace: "+management+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(root, "foreign"))
+	if _, err := d.selectWorkload("second"); err == nil {
+		t.Fatal("accepted a workload bound to a different management workspace")
+	}
+	write(d.management)
+	if got, err := d.selectWorkload("second"); err != nil || got != ws {
+		t.Fatalf("could not select the configured workload: %q, %v", got, err)
+	}
+}
+
+func TestLocalAuditWizardKeepsCollectorOutsideTheWorkload(t *testing.T) {
+	p := testInstallationProfile()
+	p.Collector = &installationCollector{SSHHost: "localhost", Path: "/srv/okx-audit"}
+	operatorPin := "SHA256:" + strings.Repeat("D", 43)
+	input := strings.Join([]string{p.Name, p.Management.APIAddress, "", p.Management.Fingerprint,
+		p.ControlPlane.Hostname, p.ControlPlane.Address, p.ControlPlane.Fingerprint,
+		p.Worker.Hostname, p.Worker.Address, p.Worker.Fingerprint,
+		operatorPin, "", "yes", "ok", ""}, "\n")
+	got, err := promptInstallationWithDraft(context.Background(), strings.NewReader(input), io.Discard, p, func(installationProfile) error { return nil })
+	if err != nil || got.Collector.SSHHost != "localhost" || got.Collector.Fingerprint != operatorPin {
+		t.Fatalf("operator audit was not configured: %+v, %v", got.Collector, err)
+	}
+	got.Collector.Fingerprint = got.Management.Fingerprint
+	if err := validateInstallation(got); err == nil {
+		t.Fatal("accepted the management host identity as the independent collector")
+	}
+}
+
+func TestAdditionResumesOnlyItsPreparedAuthority(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := installationDriver{management: filepath.Join(root, "management"), target: "second"}
+	prep := filepath.Join(d.management, "mgmt", "host-preparation")
+	if err := os.MkdirAll(filepath.Join(prep, "second"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(path, contents string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(prep, path), []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("second/prepared.json", `{"authoritySHA256":"original","inventories":{"second":"verified"}}`)
+	write("append.json", `{"authoritySHA256":"other","inventories":{"second":"verified","third":"foreign"}}`)
+	if ok, err := d.additionPrepared(); err != nil || ok {
+		t.Fatalf("another extension was selected: %v, %v", ok, err)
+	}
+	write("append.json", `{"authoritySHA256":"original","inventories":{"second":"verified"}}`)
+	if ok, err := d.additionPrepared(); err != nil || !ok {
+		t.Fatalf("matching staged extension was not selected: %v, %v", ok, err)
+	}
 }

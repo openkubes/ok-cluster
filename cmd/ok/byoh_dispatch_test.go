@@ -2,10 +2,13 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/openkubes/ok-cluster/internal/installerrelease"
 	"github.com/openkubes/ok-cluster/internal/lifecycle"
 )
 
@@ -75,5 +78,43 @@ func TestEveryByohCommandThroughTheRealDispatch(t *testing.T) {
 	if err := run([]string{"release-transition", "--from", digest, "--to", "sha256:" + strings.Repeat("9", 64),
 		"--workspace", workload}, &out, &out); err == nil || len(launches) != 0 {
 		t.Fatalf("workload release transition reached an engine: %v %v", err, launches)
+	}
+}
+
+func TestPublicDirectUpgradeDispatch(t *testing.T) {
+	digest := installByohRelease(t, true, lifecycle.EngineMarkerFile, directUpgradeMarker)
+	workspace := boundWorkspace(t, digest, "workload")
+	var launches, relays []string
+	fake := fakeEngine(t, workspaceInfo(digest, "workload"), &launches, &relays, nil)
+	previous := byohLaunch
+	t.Cleanup(func() { byohLaunch = previous })
+	byohLaunch = func(launch installerrelease.Launch, dir string, stdin io.Reader, stdout, stderr io.Writer) error {
+		if slices.Contains(launch.Args, "upgrade-run") && !slices.Contains(launch.Args, "UPGRADE_TARGET_VERSION=v1.36.7") {
+			t.Fatalf("the approved version did not reach make: %v", launch.Args)
+		}
+		return fake(launch, dir, stdin, stdout, stderr)
+	}
+	for _, step := range []string{"run", "status", "verify"} {
+		args := []string{"upgrade", step, "--workspace", workspace}
+		if step == "run" {
+			args = append(args, "--kubernetes-version", "v1.36.7")
+		}
+		launches = nil
+		if err := run(args, io.Discard, io.Discard); err != nil {
+			t.Fatalf("%s: %v", step, err)
+		}
+		if len(launches) == 0 || launches[len(launches)-1] != "upgrade-"+step {
+			t.Fatalf("%s dispatched to %v", step, launches)
+		}
+	}
+	for _, bad := range [][]string{
+		{"upgrade", "run", "--workspace", workspace, "--kubernetes-version", "1.36.7"},
+		{"upgrade", "verify", "--workspace", workspace, "--kubernetes-version", "v1.36.7"},
+		{"upgrade", "run", "--cluster", "management", "--kubernetes-version", "v1.36.7"},
+	} {
+		launches = nil
+		if err := run(bad, io.Discard, io.Discard); err == nil || len(launches) != 0 {
+			t.Fatalf("invalid upgrade reached the engine: %v, %v", bad, launches)
+		}
 	}
 }

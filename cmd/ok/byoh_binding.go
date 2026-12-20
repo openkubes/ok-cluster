@@ -103,6 +103,9 @@ func (r *byohRun) writeBinding(workload string, b lifecycle.Binding, continuing 
 		if err != nil {
 			return r.stop(err)
 		}
+		if !covered {
+			return r.stop(errors.New("administrator binding differs from the approved installation plan"))
+		}
 	}
 	if r.dev != "" && r.guided == nil {
 		if _, err := installerrelease.DevelopmentSession(r.dev, workload); err != nil {

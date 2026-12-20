@@ -253,9 +253,9 @@ else
   run_isolated sh "$ROOT/scripts/install-ok.sh" --archive "$archive" --sha256 "$digest" --prefix "$prefix" --bin-dir "$bin" --link \
     > "$WORK/smoke-install.log" 2>&1 || { cat "$WORK/smoke-install.log" >&2; fail "install-ok.sh failed"; }
   [[ "$(run_isolated "$bin/ok" version)" == "$VERSION $COMMIT" ]] || fail "installed ok version is not '$VERSION $COMMIT'"
-  if run_isolated sh "$ROOT/scripts/install-ok.sh" --archive "$archive" --sha256 "$digest" --prefix "$prefix" --bin-dir "$bin" \
-    > "$WORK/smoke-reinstall.log" 2>&1; then fail "a second install was not refused"; fi
-  grep -q "never overwritten" "$WORK/smoke-reinstall.log" || fail "second install failed for an unexpected reason"
+  run_isolated sh "$ROOT/scripts/install-ok.sh" --archive "$archive" --sha256 "$digest" --prefix "$prefix" --bin-dir "$bin" --upgrade \
+    > "$WORK/smoke-reinstall.log" 2>&1 || fail "reinstall of the verified bundle failed"
+  grep -q "Already active" "$WORK/smoke-reinstall.log" || fail "reinstall did not keep the active bundle"
   if run_isolated "$bin/ok" config init --config "$config" < /dev/null > "$WORK/smoke-init-noyes.log" 2>&1; then
     fail "config init without a terminal saved without --yes"
   fi

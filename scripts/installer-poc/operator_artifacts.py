@@ -129,6 +129,17 @@ def verify_bundle(runtime, key, helper, directory):
     return lock
 
 
+def upgrade_tools(runtime):
+    module = runtime / "oklab/lib/upgrade_runtime_tools.py"
+    if not module.is_file():
+        return None   # previously released source trees have no direct-upgrade tools
+    oklab_tools(runtime)
+    import upgrade_runtime_tools
+    if Path(upgrade_runtime_tools.__file__).resolve() != module:
+        raise Stop("upgrade runtime tools were not loaded from the runtime's OKLab tree")
+    return upgrade_runtime_tools
+
+
 def collect(runtime, bundles=None):
     runtime = runtime.resolve()
     artifacts = runtime / "artifacts"
@@ -139,6 +150,9 @@ def collect(runtime, bundles=None):
         data = record.pop("data")
         (runtime / record["path"]).write_bytes(data)
         components.append(record)
+    upgrade = upgrade_tools(runtime)
+    if upgrade is not None:
+        components.extend(upgrade.stage_tools(runtime / upgrade.DIRECTORY))
 
     wheels = artifacts / "python/wheels"
     wheels.mkdir(parents=True)
@@ -205,6 +219,12 @@ def check(runtime, require_complete=False):
         return (runtime / tools[url]["path"]).read_bytes()
     staged = stage_tools(runtime, from_release)
     print(f"  tools     {', '.join(r['name'] for r in staged)}: accepted by OKLab stage_tool (tools.env pins)")
+    upgrade = upgrade_tools(runtime)
+    if upgrade is not None:
+        checked = upgrade.verify_tools(runtime / upgrade.DIRECTORY)
+        if [c for c in manifest["components"] if c["kind"] == "upgrade-tool"] != checked:
+            raise Stop("the direct upgrade tools differ from the runtime manifest")
+        print(f"  upgrade   {', '.join(c['name'] for c in checked)}: verified against OKLab pins")
 
     # OKLab's own venv build, with pip limited to the packaged wheels (no index, no network).
     with tempfile.TemporaryDirectory() as tmp:

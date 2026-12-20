@@ -224,15 +224,6 @@ func runByohWizard(ctx context.Context, stdin io.Reader, stdout, stderr io.Write
 		fmt.Fprintln(stdout, "Management "+management)
 	}
 	fmt.Fprintln(stdout, "Release    "+release)
-	fmt.Fprint(stdout, "Create this workspace? Type ok to continue: ")
-	line, err := in.read(ctx)
-	if errors.Is(err, errWizardInterrupted) {
-		fmt.Fprintln(stdout)
-		return err
-	}
-	if strings.TrimRight(line, "\r\n") != "ok" {
-		return errors.New("ok init: not confirmed; nothing was created")
-	}
 	args := []string{"--topology", "byoh", "--release", release, "--workspace", workspace}
 	if management != "" {
 		args = append(args, "--management", management)

@@ -41,7 +41,10 @@ const byohUsage = `usage: ok <command> [--workspace /abs/<workspace>] [--release
  workload workspace:
   ok kubeconfig                              verify workload TLS and export a private kubeconfig
   ok verify (alias ok network-check)         confirm temporary fixtures, verify workload networking
-  ok scale-out | ok reset | ok upgrade       OKLab scale-out, native reset with hard clean, upgrade
+  ok scale-out | ok reset                     OKLab scale-out and native reset with hard clean
+  ok upgrade check | run --cluster <name> --kubernetes-version vX.Y.Z
+  ok upgrade status | verify --cluster <name>
+  ok pivot-plan                             inspect a self-pivot without changing either cluster
  management workspace (v1.1.0):
   ok release-transition --from sha256:<original> --to sha256:<target>
                                              move the workspace to another signed release (one bound plan, one ok)
@@ -50,6 +53,8 @@ Development lab only: add --dev /abs/runtime --release sha256:<tree-digest>
 to every lifecycle command. A system-administered isolated lab session is required.
 Use ok up --from sha256:<original-dev-tree> with a compatible fixed runtime
 to continue the original active workload provisioning claim.
+For a signed pre-apply provisioning continuation, use ok up --workspace /abs/workload
+--from sha256:<original> --release sha256:<compatible-target> and review the plan.
 
 The workspace defaults to the current directory. Release, topology and
 workspace kind are taken from the initialized workspace and confirmed by the
@@ -69,24 +74,35 @@ var byohDay0 = map[string][]string{
 // byohActions maps each single-target command to OKLab's documented operator
 // target per workspace kind ("" = not a command of that workspace kind).
 var byohActions = map[string]struct{ management, workload string }{
-	"status":        {"status", "lifecycle-status"},
-	"recover":       {"recover", "recover"},
-	"down":          {"destroy", "destroy"},
-	"hosts-plan":    {"hosts-plan", ""},
-	"hosts-prepare": {"hosts-prepare", ""},
-	"commission":    {"commission", ""},
-	"authorize":     {"authorize", ""},
-	"kubeconfig":    {"", "kubeconfig"},
-	"verify":        {"", "network-check"}, // verify workload networking (OKLab network-check)
-	"network-check": {"", "network-check"},
-	"scale-out":     {"", "scale-out"},
-	"reset":         {"", "reset"},
-	"upgrade":       {"", "upgrade"},
+	"status":         {"status", "lifecycle-status"},
+	"recover":        {"recover", "recover"},
+	"down":           {"destroy", "destroy"},
+	"hosts-plan":     {"hosts-plan", ""},
+	"hosts-prepare":  {"hosts-prepare", ""},
+	"commission":     {"commission", ""},
+	"authorize":      {"authorize", ""},
+	"kubeconfig":     {"", "kubeconfig"},
+	"verify":         {"", "network-check"}, // verify workload networking (OKLab network-check)
+	"network-check":  {"", "network-check"},
+	"scale-out":      {"", "scale-out"},
+	"reset":          {"", "reset"},
+	"upgrade":        {"", "upgrade"},
+	"upgrade check":  {"", "upgrade-check"},
+	"upgrade run":    {"", "upgrade-run"},
+	"upgrade status": {"", "upgrade-status"},
+	"upgrade verify": {"", "upgrade-verify"},
+	"pivot-plan":     {"", "pivot-plan"},
 }
 
 // byohCommand returns the action of a BYOH command line ("hosts plan" is
 // "hosts-plan") and the remaining arguments, or false.
 func byohCommand(args []string) (string, []string, bool) {
+	if len(args) >= 2 && args[0] == "upgrade" {
+		command := args[0] + " " + args[1]
+		if _, ok := byohActions[command]; ok {
+			return command, args[2:], true
+		}
+	}
 	if len(args) >= 2 && args[0] == "hosts" && (args[1] == "plan" || args[1] == "prepare") {
 		return "hosts-" + args[1], args[2:], true
 	}
@@ -100,6 +116,27 @@ func byohCommand(args []string) (string, []string, bool) {
 
 // Absolute, clean and free of characters that Make or a shell would interpret.
 var byohPath = regexp.MustCompile(`^/[A-Za-z0-9._/-]+$`)
+var upgradeVersion = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
+
+const directUpgradeMarker = "oklab/lib/upgrade_runtime_tools.py"
+const singleApprovalMarker = "oklab/lib/upgrade_run_approval.py"
+const cliApprovalModeEnv = "OKC_CLI_APPROVAL_MODE"
+
+func acceptsLifecycleYes(action string) bool {
+	return action == "up" || action == "down" || action == "upgrade" || action == "upgrade run"
+}
+
+func acceptsUpgradeVersion(action string) bool {
+	return action == "upgrade" || action == "upgrade check" || action == "upgrade run"
+}
+
+func upgradeTargetArgs(version string) []string {
+	if version == "" {
+		return nil
+	}
+	return []string{"UPGRADE_TARGET_VERSION=" + version}
+}
+
 var workspaceKind = regexp.MustCompile(`(?m)^kind:[ \t]*(management|workload)[ \t]*$`)
 
 func isByohTopology(args []string) bool {
@@ -128,7 +165,8 @@ func startByohLaunch(launch installerrelease.Launch, dir string, stdin io.Reader
 
 type byohFlags struct {
 	topology, release, workspace, management, workload, dev, from string
-	verbose, debug, json                                          bool
+	kubernetesVersion                                             string
+	verbose, debug, json, yes                                     bool
 }
 
 func parseByohFlags(name string, args []string, stderr io.Writer, withManagement bool, withWorkload ...bool) (byohFlags, error) {
@@ -140,7 +178,13 @@ func parseByohFlags(name string, args []string, stderr io.Writer, withManagement
 	flags.StringVar(&f.release, "release", "", "installed release digest sha256:<64 hex>")
 	flags.StringVar(&f.workspace, "workspace", "", "absolute workspace directory")
 	if name == "ok up" {
-		flags.StringVar(&f.from, "from", "", "original development tree digest of an active provisioning claim")
+		flags.StringVar(&f.from, "from", "", "original runtime digest of an active provisioning claim")
+	}
+	if acceptsUpgradeVersion(strings.TrimPrefix(name, "ok ")) {
+		flags.StringVar(&f.kubernetesVersion, "kubernetes-version", "", "approved Kubernetes target version (vX.Y.Z)")
+	}
+	if acceptsLifecycleYes(strings.TrimPrefix(name, "ok ")) {
+		flags.BoolVar(&f.yes, "yes", false, "authorize the verified lifecycle plan without a terminal prompt")
 	}
 	flags.BoolVar(&f.verbose, "verbose", false, "add INFO events and technical details")
 	flags.BoolVar(&f.debug, "debug", false, "add DEBUG events and technical log excerpts")
@@ -153,6 +197,9 @@ func parseByohFlags(name string, args []string, stderr io.Writer, withManagement
 	}
 	if err := flags.Parse(args); err != nil {
 		return f, err
+	}
+	if hasFlag(args, "--kubernetes-version") && !upgradeVersion.MatchString(f.kubernetesVersion) {
+		return f, errors.New("--kubernetes-version must be vX.Y.Z")
 	}
 	if flags.NArg() != 0 || (f.topology != "" && f.topology != "byoh") {
 		return f, errors.New(byohUsage)
@@ -170,8 +217,13 @@ func parseByohFlags(name string, args []string, stderr io.Writer, withManagement
 	if hasFlag(args, "--dev") && (f.dev == "" || f.release == "") {
 		return f, fmt.Errorf("--dev requires an absolute runtime and its SHA-256 tree digest in --release")
 	}
-	if hasFlag(args, "--from") && (f.dev == "" || !releaseDigest.MatchString(f.from) || f.from == f.release) {
-		return f, errors.New("--from requires --dev and a distinct original development tree digest")
+	if hasFlag(args, "--from") {
+		if !releaseDigest.MatchString(f.from) || !releaseDigest.MatchString(f.release) || f.from == f.release {
+			return f, errors.New("--from requires distinct original and target runtime digests")
+		}
+		if f.dev == "" && (!hasFlag(args, "--workspace") || f.yes) {
+			return f, errors.New("signed provisioning continuation requires an explicit --workspace and interactive approval")
+		}
 	}
 	for _, p := range []string{f.workspace, f.management, f.workload, f.dev} {
 		if p != "" && (!byohPath.MatchString(p) || filepath.Clean(p) != p) {
@@ -183,24 +235,27 @@ func parseByohFlags(name string, args []string, stderr io.Writer, withManagement
 
 // byohRun is one command run: its renderer, technical log and lifecycle runs.
 type byohRun struct {
-	command string
-	ui      *cliux.Renderer
-	log     *cliux.Log
-	start   byohStarter
-	stdin   io.Reader
-	stdout  io.Writer
-	stderr  io.Writer
-	release string
-	dev     string
-	guided  *guidedApproval
-	runs    []string // ok-lifecycle/v1 run IDs of this command, in order
+	command  string
+	ui       *cliux.Renderer
+	log      *cliux.Log
+	start    byohStarter
+	stdin    io.Reader
+	stdout   io.Writer
+	stderr   io.Writer
+	release  string
+	dev      string
+	guided   *guidedApproval
+	prompted bool
+	yes      bool
+	runs     []string // ok-lifecycle/v1 run IDs of this command, in order
 }
 
 func newByohRun(command string, f byohFlags, start byohStarter, stdin io.Reader, stdout, stderr io.Writer) (*byohRun, error) {
 	if f.dev != "" {
 		switch command {
 		case "ok init", "ok up", "ok down", "ok recover", "ok status", "ok commission", "ok authorize",
-			"ok hosts plan", "ok hosts prepare", "ok kubeconfig", "ok verify", "ok network-check":
+			"ok hosts plan", "ok hosts prepare", "ok kubeconfig", "ok verify", "ok network-check", "ok pivot-plan",
+			"ok upgrade check", "ok upgrade run", "ok upgrade verify", "ok cluster add":
 		default:
 			return nil, fmt.Errorf("%s is outside the functional development lifecycle", command)
 		}
@@ -227,7 +282,7 @@ func newByohRun(command string, f byohFlags, start byohStarter, stdin io.Reader,
 	ui := cliux.New(command, mode, f.verbose || f.debug, stdout)
 	ui.SetDebug(f.debug)
 	return &byohRun{command: command, ui: ui, log: log, start: start,
-		stdin: stdin, stdout: stdout, stderr: stderr, release: f.release, dev: f.dev}, nil
+		stdin: stdin, stdout: stdout, stderr: stderr, release: f.release, dev: f.dev, yes: f.yes}, nil
 }
 
 func (r *byohRun) close() {
@@ -265,6 +320,23 @@ func (r *byohRun) prepare(makeArgs []string) (installerrelease.Launch, error) {
 		r.log.Note("verification refused: %v", err)
 		activity.Stopped(err.Error(), r.log.Path, nil)
 		return launch, reportedError{err}
+	}
+	if r.yes && !implementsSingleApproval(launch.Dir) {
+		err := errors.New("this signed runtime does not support verified non-interactive lifecycle approval")
+		activity.Stopped(err.Error(), r.log.Path, nil)
+		return launch, reportedError{err}
+	}
+	direct := strings.HasPrefix(r.command, "ok upgrade ")
+	for _, arg := range makeArgs {
+		direct = direct || strings.HasPrefix(arg, "UPGRADE_TARGET_VERSION=")
+	}
+	if direct {
+		info, err := os.Lstat(filepath.Join(launch.Dir, directUpgradeMarker))
+		if err != nil || !info.Mode().IsRegular() {
+			err := errors.New("the bound signed runtime lacks the public direct upgrade workflow")
+			activity.Stopped(err.Error(), r.log.Path, nil)
+			return launch, reportedError{err}
+		}
 	}
 	fields := map[string]string{"release": launch.Record.IndexDigest, "tree": "sha256:" + launch.Record.TreeSHA256,
 		"oklab": launch.Record.OKLabCommit, "version": launch.Record.Version, "directory": launch.Dir}
@@ -360,9 +432,14 @@ func (r *byohRun) engine(launch installerrelease.Launch, dir, name, label string
 	r.runs = append(r.runs, run.ID)
 	env := launch.Env[:0:0]
 	for _, kv := range launch.Env {
-		if !strings.HasPrefix(kv, lifecycle.EnvRunID+"=") && !strings.HasPrefix(kv, lifecycle.EnvRunDir+"=") {
+		if !strings.HasPrefix(kv, lifecycle.EnvRunID+"=") && !strings.HasPrefix(kv, lifecycle.EnvRunDir+"=") &&
+			!strings.HasPrefix(kv, cliApprovalModeEnv+"=") {
 			env = append(env, kv)
 		}
+	}
+	single := implementsSingleApproval(launch.Dir)
+	if single && r.yes && r.dev == "" {
+		env = append(env, cliApprovalModeEnv+"=explicit-cli")
 	}
 	launch.Env = append(env, run.Env()...)
 	stdinR, stdinW, err := os.Pipe()
@@ -371,7 +448,8 @@ func (r *byohRun) engine(launch installerrelease.Launch, dir, name, label string
 	}
 	defer stdinR.Close()
 	r.log.Note("start %s run %s: %s %s (dir %q)", name, run.ID, launch.Path, strings.Join(launch.Args, " "), dir)
-	h := &eventView{r: r, name: name, label: label, quiet: quiet, stdin: stdinW, started: time.Now()}
+	h := &eventView{r: r, name: name, workspace: filepath.Base(dir), label: label, quiet: quiet, stdin: stdinW, started: time.Now(),
+		single: single, runtime: launchRuntime(launch.Env)}
 	defer h.closeStdin()
 	if !quiet {
 		r.ui.Spin(name, label)
@@ -463,17 +541,62 @@ func (r *byohRun) engine(launch installerrelease.Launch, dir, name, label string
 // eventView renders the events of one engine invocation and relays the
 // operator's authorization input.
 type eventView struct {
-	r       *byohRun
-	name    string
-	label   string
-	quiet   bool
-	started time.Time
+	r         *byohRun
+	name      string
+	workspace string
+	label     string
+	quiet     bool
+	single    bool
+	runtime   lifecycle.Runtime
+	started   time.Time
 
-	mu        sync.Mutex
-	stdin     *os.File
-	prompting bool
-	steps     []string // the authorized sub-steps of the last plan (CR-1 progress)
-	plan      lifecycle.Event
+	mu           sync.Mutex
+	stdin        *os.File
+	prompting    bool
+	steps        []string // the authorized sub-steps of the last plan (CR-1 progress)
+	plan         lifecycle.Event
+	upgradePhase string
+}
+
+func implementsSingleApproval(dir string) bool {
+	marker, err := os.Lstat(filepath.Join(dir, singleApprovalMarker))
+	return err == nil && marker.Mode().IsRegular()
+}
+
+func (h *eventView) matchesExplicitPlan(request lifecycle.Event) bool {
+	plan, err := lifecycle.PlanOf(h.plan)
+	if err != nil || h.plan.RunID != request.RunID || !releaseDigest.MatchString(plan.PlanID) ||
+		request.PlanID != plan.PlanID || plan.Runtime != h.runtime || plan.Runtime.IndexDigest != h.r.release ||
+		!releaseDigest.MatchString(plan.Runtime.TreeDigest) || plan.Runtime.EngineCommit == "" ||
+		plan.Topology != "byoh" || plan.Operation != h.name || plan.Workspace != request.Workspace ||
+		plan.Workspace != h.workspace {
+		return false
+	}
+	expiry, err := time.Parse(time.RFC3339, plan.ExpiresAt)
+	if err != nil || !expiry.After(time.Now()) {
+		return false
+	}
+	switch h.name {
+	case "bootstrap":
+		return plan.WorkspaceKind == "management" && plan.Target == "management" && plan.Role == "management-administrator"
+	case "up", "upgrade-run":
+		return plan.WorkspaceKind == "workload" && plan.Target == plan.Workspace && plan.Role == "workload-operator"
+	case "destroy":
+		return (plan.WorkspaceKind == "management" && plan.Target == "management" && plan.Role == "management-administrator") ||
+			(plan.WorkspaceKind == "workload" && plan.Target == plan.Workspace && plan.Role == "workload-operator")
+	}
+	return false
+}
+
+func (h *eventView) relayApproval() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.stdin != nil {
+		if _, err := h.stdin.WriteString("ok\n"); err != nil {
+			h.r.log.Note("could not relay the scoped approval: %v", err)
+			h.closeStdinLocked()
+		}
+	}
 }
 
 // progress is "[i/n] " for an authorized sub-step of the current plan.
@@ -484,6 +607,33 @@ func (h *eventView) progress(step string) string {
 		}
 	}
 	return ""
+}
+
+// Group the native gate and host events under their numbered plan phase.
+func (h *eventView) progressPrefix(e lifecycle.Event) string {
+	if h.name == "upgrade-run" && e.Code == "WORKLOAD_UPGRADE_PROGRESS" &&
+		(e.Step == "start" || e.Step == "host") {
+		var details struct {
+			Phase string `json:"upgrade_phase"`
+		}
+		if json.Unmarshal(e.Details, &details) == nil {
+			title := ""
+			switch details.Phase {
+			case "upgrade-control-plane":
+				title = "Upgrade control planes"
+			case "upgrade-workers":
+				title = "Upgrade workers"
+			}
+			if prefix := h.progress(details.Phase); title != "" && prefix != "" {
+				if h.upgradePhase != details.Phase {
+					h.r.ui.Emit(cliux.Event{Status: cliux.Info, Step: details.Phase, Message: prefix + title})
+					h.upgradePhase = details.Phase
+				}
+				return "  ↳ "
+			}
+		}
+	}
+	return h.progress(e.Step)
 }
 
 func (h *eventView) closeStdin() {
@@ -510,6 +660,7 @@ func (h *eventView) handle(e lifecycle.Event) {
 		plan, err := lifecycle.PlanOf(e)
 		if err == nil {
 			h.steps = plan.Changes
+			h.upgradePhase = ""
 			h.plan = e
 		}
 		if err == nil && !r.ui.JSON() {
@@ -543,7 +694,7 @@ func (h *eventView) handle(e lifecycle.Event) {
 	} else {
 		d = time.Since(h.started)
 	}
-	msg := h.progress(e.Step) + e.Message + suffix(e.Target, d)
+	msg := h.progressPrefix(e) + e.Message + suffix(e.Target, d)
 	if status == cliux.Wait {
 		r.ui.Spin(e.Step, msg)
 		return
@@ -560,7 +711,7 @@ func (h *eventView) authorize(e lifecycle.Event) {
 	r := h.r
 	r.ui.Close()
 	if r.guided != nil {
-		approved, err := r.guided.authorize(h.name, e, h.plan)
+		approved, err := r.guided.authorize(guidedStep(h.name, e.Workspace, r.guided), e, h.plan)
 		if err != nil {
 			r.log.Note("guided approval evidence could not be saved: %v", err)
 			h.closeStdin()
@@ -568,20 +719,49 @@ func (h *eventView) authorize(e lifecycle.Event) {
 		}
 		if approved {
 			r.log.Note("installation approval %s covers %s plan %s", r.guided.planID, h.name, e.PlanID)
-			h.mu.Lock()
-			defer h.mu.Unlock()
-			if h.stdin != nil {
-				if _, err := h.stdin.WriteString("ok\n"); err != nil {
-					r.log.Note("could not relay the scoped installation approval: %v", err)
-					h.closeStdinLocked()
-				}
-			}
+			h.relayApproval()
 			return
 		}
+		r.log.Note("engine requested authorization outside the approved lifecycle plan")
+		r.ui.Emit(cliux.Event{Status: cliux.Stop, Step: "authorization",
+			Message: "The engine plan changed after approval. No further authorization was sent."})
+		h.closeStdin()
+		return
 	}
 	if r.dev != "" && r.guided == nil {
 		r.log.Note("unexpected terminal authorization request in development session")
 		h.closeStdin()
+		return
+	}
+	if h.single {
+		switch h.name {
+		case "init", "installation-info", "installation-validate", "workspace-info", "lifecycle-status", "upgrade-check", "upgrade-status":
+			r.log.Note("unexpected authorization request from a non-interactive lifecycle step")
+			h.closeStdin()
+			return
+		}
+		switch r.command {
+		case "ok up", "ok down", "ok upgrade", "ok upgrade run":
+			if r.prompted {
+				r.log.Note("unexpected second authorization request for one mutating lifecycle operation")
+				r.ui.Emit(cliux.Event{Status: cliux.Stop, Step: "authorization",
+					Message: "The engine requested another approval outside the authorized operation."})
+				h.closeStdin()
+				return
+			}
+			r.prompted = true
+		}
+	}
+	if r.yes {
+		if !h.single || !h.matchesExplicitPlan(e) {
+			r.log.Note("explicit approval refused an unbound or changed engine plan")
+			r.ui.Emit(cliux.Event{Status: cliux.Stop, Step: "authorization",
+				Message: "Non-interactive approval requires the verified plan for this exact operation."})
+			h.closeStdin()
+			return
+		}
+		r.log.Note("explicit CLI approval covers %s plan %s", h.name, e.PlanID)
+		h.relayApproval()
 		return
 	}
 	if text := lifecycle.StepText(e); text != "" && !r.ui.JSON() {
@@ -658,7 +838,7 @@ func describe(kind, target string) string {
 		"status": "Status check", "lifecycle-status": "Status check", "recover": "Recovery of the interrupted step",
 		"hosts-plan": "Host verification", "hosts-prepare": "Host preparation", "commission": "Commissioning",
 		"authorize": "Administrator binding", "kubeconfig": "Kubeconfig export", "network-check": "Network verification",
-		"scale-out": "Scale-out", "reset": "Workload reset", "upgrade": "Upgrade"}[target]; ok {
+		"scale-out": "Scale-out", "reset": "Workload reset", "upgrade": "Upgrade", "pivot-plan": "Self-pivot inspection"}[target]; ok {
 		return d
 	}
 	return "make " + target
@@ -914,8 +1094,12 @@ func runByohUpWith(args []string, stdin io.Reader, stdout, stderr io.Writer, sta
 		if err := outsideRelease(f.workspace, launch.Dir); err != nil {
 			return run.stop(err)
 		}
+		target := "up-from-release"
+		if f.dev != "" {
+			target = "up-from-development"
+		}
 		launch.Args = []string{"--no-print-directory", "-f", filepath.Join(launch.Dir, "oklab", "Makefile"),
-			"up-from-development", "ORIGINAL_RELEASE=" + f.from}
+			target, "ORIGINAL_RELEASE=" + f.from}
 		_, err = run.engine(launch, f.workspace, "up", "Workload provisioning recovery", false)
 		return err
 	}
@@ -981,7 +1165,7 @@ func runByohSingleWith(command string, args []string, stdin io.Reader, stdout, s
 	if target == "" {
 		return run.stop(fmt.Errorf("%s is not a command of a %s workspace", name, kind))
 	}
-	makeArgs := []string{"--no-print-directory", target}
+	makeArgs := append([]string{"--no-print-directory", target}, upgradeTargetArgs(f.kubernetesVersion)...)
 	if command == "authorize" {
 		makeArgs = append(makeArgs, "WORKLOAD="+f.workload)
 	}

@@ -2,7 +2,7 @@
 # Install an OpenKubes CLI release bundle for the current user (OK-228).
 #
 #   sh install-ok.sh --archive ok-<version>-<os>-<arch>.tar.gz --sha256 <expected>
-#                    [--prefix DIR] [--bin-dir DIR] [--link]
+#                    [--prefix DIR] [--bin-dir DIR] [--link | --upgrade]
 #
 # 1. The archive's SHA-256 must equal --sha256, a value you obtained
 #    independently (not the .sha256 file shipped next to the archive). Nothing
@@ -15,11 +15,11 @@
 #    verified there: release.txt against the binary and the Cilium chart,
 #    `ok version` against release.txt, and ok-cluster/ and ok-linux/ at their
 #    recorded commits with clean Git trees.
-# 4. Only then it is renamed to <prefix>/<bundle>. An existing installation is
-#    never overwritten, the archive is never modified, no root is needed, no
+# 4. Only then it is installed or compared to the existing <prefix>/<bundle>.
+#    The bundle and archive are never overwritten, no root is needed, no
 #    shell startup file is edited and nothing else is downloaded or installed.
 # 5. --link creates <bin-dir>/ok -> the bundle's ok, only if <bin-dir>/ok does
-#    not exist yet. Without --link the command to create it is printed.
+#    not exist yet. --upgrade replaces a link to a previous bundle in this prefix.
 #
 # Defaults: --prefix ~/.local/share/ok, --bin-dir ~/.local/bin.
 set -eu
@@ -34,7 +34,7 @@ usage() {
   exit 2
 }
 
-ARCHIVE="" EXPECTED="" PREFIX="" BINDIR="" LINK=0
+ARCHIVE="" EXPECTED="" PREFIX="" BINDIR="" LINK=0 UPGRADE=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --archive) [ $# -ge 2 ] || usage; ARCHIVE=$2; shift 2 ;;
@@ -46,6 +46,7 @@ while [ $# -gt 0 ]; do
     --bin-dir) [ $# -ge 2 ] || usage; BINDIR=$2; shift 2 ;;
     --bin-dir=*) BINDIR=${1#*=}; shift ;;
     --link) LINK=1; shift ;;
+    --upgrade) LINK=1; UPGRADE=1; shift ;;
     -h|--help) usage ;;
     *) die "unknown argument: $1 (see --help)" ;;
   esac
@@ -69,7 +70,7 @@ done
 case "$ARCHIVE" in /*) ;; *) ARCHIVE="$(pwd)/$ARCHIVE" ;; esac
 [ -f "$ARCHIVE" ] && [ ! -L "$ARCHIVE" ] || die "$ARCHIVE is not a regular file"
 
-for tool in tar git uname mktemp find awk; do
+for tool in tar git uname mktemp find awk diff; do
   command -v "$tool" >/dev/null 2>&1 || die "required tool missing: $tool"
 done
 if command -v sha256sum >/dev/null 2>&1; then
@@ -95,10 +96,11 @@ case "$BASE" in ok-*.tar.gz) NAME=${BASE%.tar.gz} ;; *) die "archive must be nam
 case "$NAME" in *[!A-Za-z0-9._-]*) die "unsupported archive name: $BASE" ;; esac
 case "$NAME" in *-"$OS-$ARCH") ;; *) die "$BASE is not for this machine ($OS/$ARCH)" ;; esac
 DEST=$PREFIX/$NAME
-[ ! -e "$DEST" ] && [ ! -L "$DEST" ] || die "$DEST already exists; existing installations are never overwritten"
 
 mkdir -p "$PREFIX"
-[ -d "$PREFIX" ] && [ ! -L "$PREFIX" ] && [ -w "$PREFIX" ] || die "$PREFIX is not a writable directory"
+[ -d "$PREFIX" ] && [ ! -L "$PREFIX" ] && [ -w "$PREFIX" ] &&
+  [ -n "$(find "$PREFIX" -prune -user "$(id -un)" ! -perm -020 ! -perm -002 -print)" ] ||
+  die "$PREFIX must be an operator-owned directory writable only by its owner"
 STAGE=$(mktemp -d "$PREFIX/.install-$NAME.XXXXXX") || die "cannot create a staging directory in $PREFIX"
 cleanup() { rm -rf "$STAGE"; }
 trap cleanup EXIT
@@ -150,7 +152,7 @@ R_INSTALLER=$(field "installer index digest")
 [ "$(sha256 "$CHART")" = "$R_CHART" ] || die "Cilium chart does not match release.txt"
 REPORTED=$("$OKBIN" version 2>/dev/null) || die "the bundled ok does not run on this machine"
 [ "$REPORTED" = "$R_VERSION $R_CLUSTER" ] || die "ok version reports '$REPORTED', release.txt says '$R_VERSION $R_CLUSTER'"
-gitq() { GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$@"; }
+gitq() { GIT_OPTIONAL_LOCKS=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$@"; }
 for pair in "ok-cluster:$R_CLUSTER" "ok-linux:$R_LINUX"; do
   tree=${pair%%:*} commit=${pair#*:}
   head=$(gitq "$B/$tree" rev-parse HEAD 2>/dev/null) || die "$tree is not a Git copy"
@@ -158,6 +160,28 @@ for pair in "ok-cluster:$R_CLUSTER" "ok-linux:$R_LINUX"; do
   [ -z "$(gitq "$B/$tree" status --porcelain --untracked-files=all)" ] || die "$tree has changes or untracked files"
 done
 say "Bundle verified: $R_VERSION, ok-cluster $R_CLUSTER, ok-linux $R_LINUX"
+
+# Detect activation conflicts before publishing the verified bundle. Never run
+# the old executable to discover what it is.
+OLD_TARGET=""
+if [ "$UPGRADE" = 1 ]; then
+  mkdir -p "$BINDIR"
+  [ -d "$BINDIR" ] && [ ! -L "$BINDIR" ] &&
+    [ -n "$(find "$BINDIR" -prune -user "$(id -un)" ! -perm -020 ! -perm -002 -print)" ] ||
+    die "$BINDIR must be an operator-owned directory writable only by its owner"
+  if [ -e "$BINDIR/ok" ] || [ -L "$BINDIR/ok" ]; then
+    [ -L "$BINDIR/ok" ] || die "$BINDIR/ok is a standalone binary. Preserve it under a different name, then repeat --upgrade."
+    OLD_TARGET=$(readlink "$BINDIR/ok")
+    case "$OLD_TARGET" in
+      "$PREFIX"/ok-*"-$OS-$ARCH"/ok-cluster/.tools/bin/ok)
+        old_bundle=${OLD_TARGET%/ok-cluster/.tools/bin/ok}
+        [ "$(dirname "$old_bundle")" = "$PREFIX" ] && [ ! -L "$old_bundle" ] &&
+          [ -f "$old_bundle/release.txt" ] && [ -f "$OLD_TARGET" ] && [ ! -L "$OLD_TARGET" ] ||
+          die "$BINDIR/ok does not refer to an installed OpenKubes bundle in $PREFIX" ;;
+      *) die "$BINDIR/ok points outside the managed OpenKubes bundle layout. Preserve that link before retrying." ;;
+    esac
+  fi
+fi
 
 # 4. Install. A plain `mv "$B" "$DEST"` is not no-replace: if $DEST appeared in
 #    the meantime as a directory (or a symlink to one) mv would move the bundle
@@ -170,34 +194,89 @@ set -- ok-cluster ok-linux release.txt
 if [ -d "$B/THIRD_PARTY_LICENSES" ]; then set -- "$@" THIRD_PARTY_LICENSES; fi
 [ "$(find "$B" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" = "$#" ] && [ -d "$B/ok-cluster" ] && [ -d "$B/ok-linux" ] &&
   [ -f "$B/release.txt" ] || die "$NAME must contain exactly ok-cluster/, ok-linux/, release.txt and optionally THIRD_PARTY_LICENSES/"
-mkdir "$DEST" 2>/dev/null || die "$DEST already exists (an existing or concurrent installation); nothing replaced"
-for entry in "$@"; do
-  mv "$B/$entry" "$DEST/$entry" || die "cannot move $entry into $DEST; the incomplete $DEST was left for inspection"
-done
 TARGET=$DEST/ok-cluster/.tools/bin/ok
-say "Installed $DEST"
+matches_installed_bundle() {
+  result=0
+  diff -qr "$B" "$DEST" >"$STAGE/.installed" || result=$?
+  [ "$result" -le 1 ] || return 1
+  # Git may refresh stat information in these two indexes during normal use.
+  # Check their staged contents separately after comparing all other bytes.
+  awk -v b="$B" -v d="$DEST" '
+    $0 == "Files " b "/ok-cluster/.git/index and " d "/ok-cluster/.git/index differ" { next }
+    $0 == "Files " b "/ok-linux/.git/index and " d "/ok-linux/.git/index differ" { next }
+    { bad = 1 }
+    END { exit bad }' "$STAGE/.installed" || return 1
+  for tree in ok-cluster ok-linux; do
+    gitq "$DEST/$tree" diff-index --cached --quiet HEAD -- || return 1
+  done
+}
+if [ -e "$DEST" ] || [ -L "$DEST" ]; then
+  # Never execute from an existing destination before comparing it with the
+  # verified archive. Reject redirects, mutable paths and foreign ownership.
+  [ -d "$DEST" ] && [ ! -L "$DEST" ] || die "$DEST is unsafe; existing installations are never overwritten"
+  bad=$(find "$DEST" \( ! -type f ! -type d \) -o \( -type f -links +1 \) -o \
+    ! -user "$(id -un)" -o -perm -020 -o -perm -002 -o -perm -4000 -o -perm -2000 -o -perm -1000) ||
+    die "could not inspect $DEST"
+  if [ -n "$bad" ] || [ ! -x "$TARGET" ] || ! matches_installed_bundle; then
+    die "$DEST differs from the verified archive; existing installations are never overwritten"
+  fi
+  say "Already installed and verified: $R_VERSION at $DEST"
+else
+  mkdir "$DEST" 2>/dev/null || die "$DEST already exists (a concurrent installation); nothing replaced"
+  for entry in "$@"; do
+    mv "$B/$entry" "$DEST/$entry" || die "cannot move $entry into $DEST; the incomplete $DEST was left for inspection"
+  done
+  say "Installed $R_VERSION at $DEST"
+fi
 say "Archive left unchanged: $ARCHIVE"
 
-# 5. PATH: never overwrite, never edit shell files.
+# 5. Activate a verified bundle and report PATH conflicts.
 if [ "$LINK" = 1 ]; then
   mkdir -p "$BINDIR"
-  if [ -e "$BINDIR/ok" ] || [ -L "$BINDIR/ok" ]; then
+  [ -d "$BINDIR" ] && [ ! -L "$BINDIR" ] &&
+    [ -n "$(find "$BINDIR" -prune -user "$(id -un)" ! -perm -020 ! -perm -002 -print)" ] ||
+    die "$BINDIR must be an operator-owned directory writable only by its owner"
+  if [ -L "$BINDIR/ok" ] && [ "$(readlink "$BINDIR/ok")" = "$TARGET" ]; then
+    say "Already active: $R_VERSION at $BINDIR/ok"
+  elif [ -n "$OLD_TARGET" ]; then
+    activation=$(mktemp -d "$BINDIR/.ok-activate.XXXXXX") || die "cannot stage activation"
+    ln -s "$TARGET" "$activation/ok"
+    if [ ! -L "$BINDIR/ok" ] || [ "$(readlink "$BINDIR/ok")" != "$OLD_TARGET" ]; then
+      rm "$activation/ok"
+      rmdir "$activation"
+      die "$BINDIR/ok changed during installation; the verified bundle is available at $TARGET"
+    fi
+    case "$OS" in
+      darwin) mv -fh "$activation/ok" "$BINDIR/ok" ;;
+      linux) mv -fT "$activation/ok" "$BINDIR/ok" ;;
+      *) die "cannot activate the verified bundle on $OS" ;;
+    esac
+    [ "$(readlink "$BINDIR/ok")" = "$TARGET" ] || die "activation did not select the verified bundle"
+    rmdir "$activation"
+    say "Activated $BINDIR/ok -> $TARGET"
+    say "Previous bundle retained at $old_bundle"
+    say "To roll back the CLI, repeat --upgrade with the previous verified archive and its trusted SHA-256."
+    say "Installation contexts keep their saved runtime bindings."
+  elif [ -e "$BINDIR/ok" ] || [ -L "$BINDIR/ok" ]; then
     say "Left unchanged: $BINDIR/ok already exists."
-    say "  Run this version directly: $TARGET"
-    say "  or replace the link yourself: ln -sfn $TARGET $BINDIR/ok"
+    say "  Use --upgrade to activate a new bundle over an existing managed link."
+    say "  Preserve a standalone executable under a different name before activation."
   else
     ln -s "$TARGET" "$BINDIR/ok"
     say "Linked $BINDIR/ok -> $TARGET"
   fi
 else
-  say "To put ok on your PATH (only if $BINDIR/ok does not exist yet):"
-  say "  mkdir -p $BINDIR && ln -s $TARGET $BINDIR/ok"
+  say "Repeat this command with --link to activate it, or --upgrade to switch from a previous managed bundle."
 fi
 case ":${PATH:-}:" in
   *":$BINDIR:"*) ;;
   *) say "$BINDIR is not on your PATH; add it in your shell profile yourself, e.g.:"
      say "  export PATH=\"$BINDIR:\$PATH\"" ;;
 esac
+resolved=$(command -v ok || true)
+if [ -n "$resolved" ] && [ "$resolved" != "$BINDIR/ok" ] && [ "$resolved" != "$TARGET" ]; then
+  say "PATH resolves ok to $resolved before the installed CLI. Put $BINDIR first on PATH and restart your shell."
+fi
 say ""
 say "Next:"
 say "  ok version"

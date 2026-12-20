@@ -96,24 +96,34 @@ func (c *ttyConn) Close() error { return nil }
 
 // engineRun is the fake engine's view of one invocation.
 type engineRun struct {
-	t      *testing.T
-	id     string
-	dir    string
-	seq    int
-	events *os.File
-	stdin  *bufio.Reader
-	target string
-	args   []string
-	relays *[]string
+	t         *testing.T
+	id        string
+	dir       string
+	seq       int
+	events    *os.File
+	stdin     *bufio.Reader
+	target    string
+	workspace string
+	args      []string
+	relays    *[]string
 }
 
 func (e *engineRun) emit(level, code, message, step string, details any) {
 	e.seq++
+	workspace := e.workspace
+	if workspace == "" {
+		workspace = "ws"
+	}
 	ev := map[string]any{"schema_version": "1", "timestamp": time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
-		"run_id": e.id, "sequence": e.seq, "operation": e.target, "workspace": "ws", "phase": "lifecycle",
+		"run_id": e.id, "sequence": e.seq, "operation": e.target, "workspace": workspace, "phase": "lifecycle",
 		"step": step, "level": level, "code": code, "message": message, "target": "a"}
 	if details != nil {
 		ev["details"] = details
+	}
+	if fields, ok := details.(map[string]any); ok && code == lifecycle.CodeAuthRequired {
+		if id, ok := fields["plan_id"].(string); ok && id != "" {
+			ev["plan_id"] = id
+		}
 	}
 	if code == lifecycle.CodeResult {
 		ev["duration_ms"] = 1200
@@ -492,8 +502,8 @@ func TestInitWizardEndsInTheNonInteractivePath(t *testing.T) {
 	var launches, relays []string
 	var out bytes.Buffer
 	engine := fakeEngine(t, workspaceInfo(digest, "workload"), &launches, &relays, nil)
-	// workload, management path, workspace path, release (default from management), confirmation
-	answers := "workload\n" + mgmt + "\n" + target + "\n\nok\n"
+	// Workload, management path, workspace path, and the release from management.
+	answers := "workload\n" + mgmt + "\n" + target + "\n\n"
 	var args []string
 	start := func(l installerrelease.Launch, dir string, stdin io.Reader, stdout, stderr io.Writer) error {
 		args = l.Args
@@ -505,16 +515,101 @@ func TestInitWizardEndsInTheNonInteractivePath(t *testing.T) {
 	if len(launches) != 1 || !strings.Contains(strings.Join(args, " "), "init WORKSPACE="+target+" MANAGEMENT="+mgmt) {
 		t.Fatalf("launches %+v\n%s", launches, out.String())
 	}
-	if !strings.Contains(out.String(), "Release    "+digest) || !strings.Contains(out.String(), "ok authorize --workspace "+mgmt+" --workload "+target) {
+	if !strings.Contains(out.String(), "Release    "+digest) || !strings.Contains(out.String(), "ok authorize --workspace "+mgmt+" --workload "+target) ||
+		strings.Contains(out.String(), "Type ok") {
 		t.Fatalf("output\n%s", out.String())
 	}
-	// Not confirmed, or a non-empty target: nothing is started.
+	// A non-empty target is rejected before the local setup.
 	os.MkdirAll(filepath.Join(target, "x"), 0o700)
-	for _, a := range []string{"management\n" + filepath.Join(t.TempDir(), "m") + "\n\nno\n", "management\n" + target + "\n" + target + "\n" + target + "\n"} {
+	for _, a := range []string{"management\n" + target + "\n" + target + "\n" + target + "\n"} {
 		launches = nil
 		if err := runByohWizard(context.Background(), strings.NewReader(a), &out, &out, start); err == nil || len(launches) != 0 {
 			t.Fatalf("wizard %q: %v %d", a, err, len(launches))
 		}
+	}
+}
+
+func TestByohSingleApprovalRejectsASecondUpgradeRequest(t *testing.T) {
+	digest := installByohRelease(t, true, lifecycle.EngineMarkerFile, directUpgradeMarker, "oklab/lib/upgrade_run_approval.py")
+	state, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", state)
+	ws := boundWorkspace(t, digest, "workload")
+	term := &fakeTerminal{answers: []string{"ok\n", "ok\n"}}
+	term.install(t)
+	var launches, relays []string
+	var output bytes.Buffer
+	start := fakeEngine(t, workspaceInfo(digest, "workload"), &launches, &relays, map[string]engineScript{
+		"upgrade-run": func(e *engineRun) error {
+			if !e.authorize("") || e.authorize("") {
+				t.Error("did not accept exactly the first engine authorization")
+				return e.finish("failed", 1, nil)
+			}
+			return e.finish("stopped", 1, nil)
+		},
+	})
+	err = runByohSingleWith("upgrade run", []string{"--workspace", ws, "--kubernetes-version", "v1.36.7"},
+		strings.NewReader(""), &output, &output, start)
+	if err == nil || len(term.prompts) != 1 || !reflect.DeepEqual(relays, []string{"ok\n", ""}) {
+		t.Fatalf("error=%v prompts=%q relays=%q\n%s", err, term.prompts, relays, &output)
+	}
+	t.Logf("default production prompt count: %d; the second engine request was refused", len(term.prompts))
+}
+
+func TestByohYesRelaysOnlyTheVerifiedUpgradePlan(t *testing.T) {
+	digest := installByohRelease(t, true, lifecycle.EngineMarkerFile, directUpgradeMarker, singleApprovalMarker)
+	state, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", state)
+	workspace := boundWorkspace(t, digest, "workload")
+	launch, err := prepareByoh(digest, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := launchRuntime(launch.Env)
+	for _, changed := range []bool{false, true} {
+		name := "bound"
+		if changed {
+			name = "changed"
+		}
+		t.Run(name, func(t *testing.T) {
+			term := &fakeTerminal{answers: []string{"ok\n"}}
+			term.install(t)
+			var launches, relays []string
+			var output bytes.Buffer
+			start := fakeEngine(t, workspaceInfo(digest, "workload"), &launches, &relays, map[string]engineScript{
+				"upgrade-run": func(e *engineRun) error {
+					e.workspace = filepath.Base(workspace)
+					id := "sha256:" + strings.Repeat("a", 64)
+					plan := map[string]any{"plan_id": id, "operation": "upgrade-run", "workspace": e.workspace,
+						"topology": "byoh", "workspace_kind": "workload", "target": e.workspace,
+						"runtime": runtime, "role": "workload-operator",
+						"expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339)}
+					e.emit("INFO", lifecycle.CodePlan, "Review the upgrade plan.", "plan", map[string]any{"plan": plan})
+					if changed {
+						id = "sha256:" + strings.Repeat("b", 64)
+					}
+					if !e.authorize(id) {
+						return e.finish("stopped", 1, nil)
+					}
+					return e.finish("success", 0, nil)
+				},
+			})
+			err := runByohSingleWith("upgrade run", []string{"--workspace", workspace, "--kubernetes-version", "v1.36.7", "--yes"},
+				strings.NewReader(""), &output, &output, start)
+			want := "ok\n"
+			if changed {
+				want = ""
+			}
+			if (err != nil) != changed || len(term.prompts) != 0 || !reflect.DeepEqual(relays, []string{want}) {
+				t.Fatalf("changed=%t error=%v prompts=%q relays=%q\n%s", changed, err, term.prompts, relays, &output)
+			}
+			t.Logf("explicit production prompt count: %d; changed plan refused: %t", len(term.prompts), changed)
+		})
 	}
 }
 

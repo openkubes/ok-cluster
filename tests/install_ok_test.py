@@ -104,13 +104,62 @@ class InstallOkTest(unittest.TestCase):
         self.assertNotIn("providerKubeconfig", config.read_text())
         self.assertEqual(stat.S_IMODE(config.stat().st_mode), 0o600)
 
+    def test_upgrade_activates_verified_bundle_and_preserves_previous_bundle(self):
+        prefix = self.home / ".local" / "share" / "ok"
+        old = prefix / f"ok-v1.1.1-{GOOS}-{GOARCH}"
+        old_binary = old / "ok-cluster/.tools/bin/ok"
+        old_binary.parent.mkdir(parents=True)
+        old_binary.write_text("old binary")
+        (old / "release.txt").write_text("version: v1.1.1\n")
+        link = self.home / ".local/bin/ok"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(old_binary)
+        installed = self.install()
+        self.assertEqual(installed.returncode, 0, installed.stdout + installed.stderr)
+        result = self.install("--upgrade")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(link.readlink(), prefix / NAME / "ok-cluster/.tools/bin/ok")
+        repeated = self.install("--upgrade")
+        self.assertEqual(repeated.returncode, 0, repeated.stdout + repeated.stderr)
+        self.assertIn("Already active", repeated.stdout)
+        self.assertEqual(old_binary.read_text(), "old binary")
+
+    def test_existing_unmodified_bundle_can_be_activated_later(self):
+        first = self.install()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        for flags in (("--link",), ("--link",), ()):
+            again = self.install(*flags)
+            self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+            self.assertIn("Already installed and verified", again.stdout)
+
+    def test_manipulated_existing_bundle_is_not_activated(self):
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        binary = self.home / ".local/share/ok" / NAME / "ok-cluster/.tools/bin/ok"
+        binary.write_bytes(b"modified")
+        result = self.install("--upgrade")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("differs from the verified archive", result.stderr)
+        self.assertEqual(binary.read_bytes(), b"modified")
+        self.assertFalse((self.home / ".local/bin/ok").exists())
+
+    def test_upgrade_refuses_standalone_binary_without_installing(self):
+        binary = self.home / ".local/bin/ok"
+        binary.parent.mkdir(parents=True)
+        binary.write_text("previous executable")
+        result = self.install("--upgrade")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("standalone binary", result.stderr)
+        self.assertEqual(binary.read_text(), "previous executable")
+        self.assertFalse((self.home / ".local/share/ok" / NAME).exists())
+
     def test_alternative_prefix_and_bin_dir_without_link(self):
         prefix, bindir = self.case / "opt" / "ok", self.case / "bin"
         result = self.install("--prefix", str(prefix), "--bin-dir", str(bindir))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((prefix / NAME / "ok-cluster" / ".tools" / "bin" / "ok").is_file())
         self.assertFalse((bindir / "ok").exists(), "linked without --link")
-        self.assertIn(f"ln -s {prefix / NAME}/ok-cluster/.tools/bin/ok {bindir}/ok", result.stdout)
+        self.assertIn("Repeat this command with --link to activate it", result.stdout)
 
     def test_existing_installation_and_existing_ok_are_never_overwritten(self):
         bindir = self.home / ".local" / "bin"

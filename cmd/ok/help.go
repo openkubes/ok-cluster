@@ -41,6 +41,35 @@ func writeByohUpHelp(output io.Writer) {
 }
 
 func routeHelp(arguments []string, stdout io.Writer) bool {
+	if len(arguments) >= 2 && (arguments[0] == "help" || containsFlagHelp(arguments[1:])) {
+		cmd := arguments
+		if cmd[0] == "help" {
+			cmd = cmd[1:]
+		}
+		if len(cmd) > 0 && cmd[0] == "upgrade" {
+			fmt.Fprintln(stdout, "Usage:\n  ok upgrade check --cluster <name> --kubernetes-version vX.Y.Z\n  ok upgrade run --cluster <name> --kubernetes-version vX.Y.Z\n  ok upgrade status --cluster <name>\n  ok upgrade verify --cluster <name>\n\nUse the selected installation context, or replace --cluster with --workspace <absolute-path>.")
+			return true
+		}
+		if len(cmd) >= 2 && cmd[0] == "cluster" && cmd[1] == "add" {
+			fmt.Fprintln(stdout, "Usage: ok cluster add [--inventory <file> --without-backup] <name>\nAdd a workload to the existing BYOH management cluster. The inventory flags require an authenticated DEV session. Repeat the command to continue an interrupted addition.")
+			return true
+		}
+		if len(cmd) > 0 && !routeByoh(cmd[1:]) {
+			switch cmd[0] {
+			case "context":
+				fmt.Fprintln(stdout, installationContextUsage)
+				return true
+			case "kubeconfig":
+				fmt.Fprintln(stdout, "Usage: ok kubeconfig --cluster <name|management> [--output <path>]\nVerify and export access to a new private file.")
+				return true
+			case "status", "down", "recover", "up":
+				if hasFlag(cmd[1:], "--cluster") || (cmd[0] != "up" && selectedInstallation(cmd[1:])) {
+					fmt.Fprintf(stdout, "Usage: ok %s --cluster <name> [--verbose|--debug|--json]\nSelect a workload in the current BYOH installation. Status, teardown and recovery also accept management.\n", cmd[0])
+					return true
+				}
+			}
+		}
+	}
 	if len(arguments) >= 2 {
 		if arguments[0] == "init" && isHelpArgument(arguments[1]) || arguments[0] == "help" && arguments[1] == "init" {
 			fmt.Fprintln(stdout, installationUsage)
@@ -54,7 +83,7 @@ func routeHelp(arguments []string, stdout io.Writer) bool {
 			switch cmd {
 			case "up", "status", "recover", "down":
 				if selectedInstallation(rest) && !routeByoh(rest) {
-					fmt.Fprintf(stdout, "usage: ok %s [--verbose|--debug|--json]\nUses the installation saved by ok init.\n", cmd)
+					fmt.Fprintf(stdout, "Usage: ok %s [--cluster <name>] [--verbose|--debug|--json]\nUses the installation saved by ok init.\n", cmd)
 					return true
 				}
 			}
@@ -247,12 +276,15 @@ Usage:
   ok <command> [flags]
 
 Commands:
-  cluster     Validate, prepare, and explicitly run cluster workflows
+  cluster     Add a BYOH workload or run other cluster workflows
   init        Configure a BYOH installation and verify its runtime
+  context     List and select saved installation contexts
   up          Install the configured cluster or run a Same-Plane workflow
-  status      Inspect the configured BYOH installation
+  status      Inspect the configured BYOH installation or a named cluster
+  kubeconfig  Export private management or workload access
   recover     Continue a recorded BYOH operation
-  down        Tear down the configured BYOH installation
+  upgrade     Check, run or verify a direct protected Kubernetes upgrade
+  down        Tear down the configured installation or a named workload
   preview     Experimental local-only authoring preview (no authority or mutation)
   destroy     Destroy a cluster created by ok up (ok destroy <name>)
   local       Manage the dedicated local kind + Console demo environment
