@@ -436,9 +436,9 @@ func TestLocalStatusDistinguishesManagedForwardFailureModes(t *testing.T) {
 }
 
 func TestDetachedLocalForwardSurvivesLauncherExit(t *testing.T) {
-	const helperEnv = "OK_LOCAL_FORWARD_PARENT_HELPER"
+	const helperEnv = "OPENCUBES_TEST_LOCAL_FORWARD_PARENT"
 	if os.Getenv(helperEnv) == "1" {
-		identity, err := startDetachedLocalProcess("/bin/sleep", []string{"60"}, os.Getenv("OK_LOCAL_FORWARD_TEST_LOG"), "0123456789abcdef0123456789abcdef")
+		identity, err := startDetachedLocalProcess("/bin/sleep", []string{"60"}, os.Getenv("OPENCUBES_TEST_LOCAL_FORWARD_LOG"), "0123456789abcdef0123456789abcdef")
 		if err != nil {
 			t.Fatalf("start detached child: %v", err)
 		}
@@ -449,7 +449,7 @@ func TestDetachedLocalForwardSurvivesLauncherExit(t *testing.T) {
 	}
 	logPath := filepath.Join(t.TempDir(), "child.log")
 	command := exec.Command(os.Args[0], "-test.run=^TestDetachedLocalForwardSurvivesLauncherExit$")
-	command.Env = append(os.Environ(), helperEnv+"=1", "OK_LOCAL_FORWARD_TEST_LOG="+logPath)
+	command.Env = append(os.Environ(), helperEnv+"=1", "OPENCUBES_TEST_LOCAL_FORWARD_LOG="+logPath)
 	output, err := command.CombinedOutput()
 	if err != nil {
 		t.Fatalf("launcher helper failed: %v", err)
