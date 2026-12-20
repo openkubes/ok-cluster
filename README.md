@@ -7,7 +7,6 @@ machines, and on-premises environments. Use `ok` and a declarative inventory to
 provision, upgrade, and tear down protected clusters on your own hosts (BYOH).
 
 [Latest release](https://github.com/openkubes/ok-cluster/releases/latest) ·
-[Documentation](https://openkubes.org/getting-started/) ·
 [Report an issue](https://github.com/openkubes/ok-cluster/issues)
 
 ## Getting started
