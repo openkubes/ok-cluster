@@ -2,21 +2,32 @@
 
 **The OpenKubes Cluster Lifecycle Engine**
 
-> **Runner credential-policy gate:** current v3/v4 live manifests, including the
-> friendly-YAML runner handoff introduced in #450, cannot complete preparation
-> or start Stage 1 until a reviewed bounded workload credential bootstrap exists.
-> A platform handoff or renewed management/provider/ledger tokens do not bypass
-> this gate. Static intent/Contract/plan preparation and the separately authorized
-> existing teardown lifecycle remain available. See the
-> [security contract](docs/ok147-security-review-contract.md).
-
 OK-Cluster is the cluster lifecycle engine for [OpenKubes](https://github.com/openkubes/openkubes) — declarative creation, operation and upgrade of Kubernetes clusters across KubeVirt, bare metal, edge and cloud.
 
 Powered by [Cluster API (CAPI)](https://cluster-api.sigs.k8s.io/), [CAPK (KubeVirt)](https://github.com/kubernetes-sigs/cluster-api-provider-kubevirt), [Talos Linux](https://www.talos.dev/), constrained [Flatcar](https://www.flatcar.org/), and [Ubuntu/kubeadm](https://kubernetes.io/docs/setup/production-environment/tools/kubeadm/).
 
 ---
 
-## Start Here — OpenKubes Documentation
+## Install OpenKubes v1.2.0
+
+```sh
+brew tap openkubes/tap
+brew update
+brew trust openkubes/tap  # Homebrew 7+
+brew install openkubes/tap/ok
+"$(brew --prefix)/bin/ok" version
+```
+
+| Component | Operator platforms |
+| --- | --- |
+| `ok` CLI bundles and Homebrew formula | macOS arm64 and amd64, Linux arm64 and amd64 |
+| Signed Bring Your Own Host (BYOH) runtime | macOS arm64, Linux arm64 and amd64 |
+
+Download the bundles and SHA-256 files from the [v1.2.0 release](https://github.com/openkubes/ok-cluster/releases/tag/v1.2.0). The [GitHub build attestation](https://github.com/openkubes/ok-cluster/attestations/84232700) covers all four CLI bundles. The Universal Installer verifies the separately signed BYOH runtime.
+
+Follow the [BYOH installation guide](https://github.com/openkubes/ok-cluster/blob/v1.2.0/docs/byoh-installation.md) to prepare your hosts and provision a cluster. The [release notes](https://github.com/openkubes/ok-cluster/releases/tag/v1.2.0) describe the protected in-place upgrade and supported lifecycle.
+
+## OpenKubes documentation
 
 **New to OpenKubes?** Start with the website and choose the path that fits your environment.
 
@@ -27,9 +38,7 @@ Powered by [Cluster API (CAPI)](https://cluster-api.sigs.k8s.io/), [CAPK (KubeVi
 | **[OpenKubes Framework Repository](https://github.com/openkubes/openkubes)** | Platform contracts, architecture decisions and shared integration layer |
 | **[OK-Cluster documentation](docs/)** | Technical cluster lifecycle documentation maintained in this repository |
 
-> **Install OK CLI v1.0.1:** [Download, install and create your first cluster →](docs/cli-v1-same-plane-quickstart.md) · [Official release and checksums](https://github.com/openkubes/ok-cluster/releases/tag/v1.0.1). No root, Go compiler or source checkout required. **Requires an already prepared Same-Plane Talos/KubeVirt management cluster**; not production-certified. Bundles are not signed.
-
-> **Cluster installation:** Follow the documented `ok-cluster` Makefile workflows below, with the required infrastructure and provider configuration. The emerging `ok` CLI is **not yet a generally supported one-command cluster installer**. Its current Bare-MVP flows need explicitly reviewed inputs and separate authorization for live execution.
+For Same-Plane Talos/KubeVirt on an existing management cluster, see the [Same-Plane quickstart](docs/cli-v1-same-plane-quickstart.md). The Makefile workflows below have their own infrastructure and provider prerequisites.
 
 ---
 
@@ -54,6 +63,14 @@ Powered by [Cluster API (CAPI)](https://cluster-api.sigs.k8s.io/), [CAPK (KubeVi
 - **Bounded Contract Executor MVP** — one shared Go core powers the local `ok` CLI and short-lived `ok-mgmt` Jobs across twelve bounded stages.
 
 ## `ok` CLI: Bare-MVP cluster creation
+
+> **Runner credential-policy gate:** current v3/v4 live manifests, including the
+> friendly-YAML runner handoff introduced in #450, cannot complete preparation
+> or start Stage 1 until a reviewed bounded workload credential bootstrap exists.
+> A platform handoff or renewed management/provider/ledger tokens do not bypass
+> this gate. Static intent/Contract/plan preparation and the separately authorized
+> existing teardown lifecycle remain available. See the
+> [security contract](docs/ok147-security-review-contract.md).
 
 > **Status: active development / bounded Bare-MVP.** The CLI can be built, inspected and smoke-tested offline. `ok cluster create` currently depends on prepared, reviewed private manifests and policy/evidence inputs; live execution has independent authorization gates. **Do not treat the commands in this section as a production-ready quickstart or a general replacement for the existing Makefile workflows.** For the supported documentation entry point, see [Getting Started](https://openkubes.org/getting-started/).
 
