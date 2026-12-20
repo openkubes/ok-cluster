@@ -14,7 +14,28 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  change-scope:
+    name: Change scope and documentation
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.scope.outputs.docs_only }}
+    steps:
+      - name: Check out the exact CI tree and its history
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Classify changes and validate allowlisted documentation
+        id: scope
+        run: python3 -B .github/scripts/ci-change-scope.py
+
+  # Keep workflow triggers and existing check names stable. Only a positive
+  # docs-only classification can skip these jobs.
   test:
+    needs: change-scope
+    if: ${{ !cancelled() && needs.change-scope.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -22,6 +43,9 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+
+      - name: Test CI change scope decisions
+        run: python3 -B tests/ci_change_scope_test.py
 
       - name: Set up Go from go.mod
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
@@ -123,21 +147,28 @@ jobs:
           python3 -B tests/ok147_cluster_intent_test.py
 
   release-bundle:
+    name: release-bundle (${{ matrix.os }})
+    needs: change-scope
+    # Expand the matrix even on docs-only changes so both existing check
+    # names are reported. The docs-only jobs run no bundle steps.
+    if: ${{ !cancelled() }}
     # Build the release bundle on each target platform, then extract, install
     # into an isolated prefix and run it there (OK-228).
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ needs.change-scope.outputs.docs_only == 'true' && 'ubuntu-latest' || matrix.os }}
     timeout-minutes: 40
     steps:
       - name: Check out source without credentials
+        if: needs.change-scope.outputs.docs_only != 'true'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           path: ok-cluster
           persist-credentials: false
 
       - name: Check out the pinned ok-linux as a sibling
+        if: needs.change-scope.outputs.docs_only != 'true'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: openkubes/ok-linux
@@ -149,6 +180,7 @@ jobs:
       # bundles used go1.24.13). go.mod's go 1.21 builds go test binaries that
       # macOS 15 runners refuse to load (dyld: missing LC_UUID load command).
       - name: Set up the release Go toolchain
+        if: needs.change-scope.outputs.docs_only != 'true'
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
           go-version: "1.24.13"
@@ -159,13 +191,16 @@ jobs:
       # The attribution check lists the module graph of every release platform
       # offline (GOPROXY=off); populate the module cache first (go.sum-verified).
       - name: Download Go modules
+        if: needs.change-scope.outputs.docs_only != 'true'
         working-directory: ok-cluster
         run: go mod download
 
       - name: Stage digest-pinned Cilium artifact
+        if: needs.change-scope.outputs.docs_only != 'true'
         run: python3 ok-cluster/scripts/prepare_cilium_chart.py --cache "$RUNNER_TEMP/cilium-1.19.6.tgz"
 
       - name: Build, extract, install and run the bundle
+        if: needs.change-scope.outputs.docs_only != 'true'
         env:
           OK_LINUX_PATH: ${{ github.workspace }}/ok-linux
           CILIUM_CHART: ${{ runner.temp }}/cilium-1.19.6.tgz
@@ -173,6 +208,7 @@ jobs:
         run: python3 -B ok-cluster/tests/release_bundle_test.py
 
       - name: Install the bundle with install-ok.sh as an unprivileged user
+        if: needs.change-scope.outputs.docs_only != 'true'
         env:
           OK_LINUX_PATH: ${{ github.workspace }}/ok-linux
           CILIUM_CHART: ${{ runner.temp }}/cilium-1.19.6.tgz
@@ -180,6 +216,7 @@ jobs:
         run: python3 -B ok-cluster/tests/install_ok_test.py
 
       - name: Release-candidate acceptance automation (build, verify, isolated smoke)
+        if: needs.change-scope.outputs.docs_only != 'true'
         env:
           OK_LINUX_PATH: ${{ github.workspace }}/ok-linux
           CILIUM_CHART: ${{ runner.temp }}/cilium-1.19.6.tgz
@@ -190,6 +227,8 @@ jobs:
           python3 -B ok-cluster/tests/ok_rc_acceptance_test.py
 
   target-admission-image:
+    needs: change-scope
+    if: ${{ !cancelled() && needs.change-scope.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
