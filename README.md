@@ -27,6 +27,83 @@ For direct downloads, see the [v1.2.0 release](https://github.com/openkubes/ok-c
 [SHA-256 checksums](https://github.com/openkubes/ok-cluster/releases/download/v1.2.0/SHA256SUMS),
 and [build attestation](https://github.com/openkubes/ok-cluster/attestations/84232700).
 
+## Quickstart – Bring Your Own Hosts (BYOH)
+
+**Prepare three clean Ubuntu 24.04 amd64 machines** on a private IPv4 network:
+one dedicated Kind management host, one workload control plane, and one worker.
+Use an operator platform with signed runtime support, OpenSSH and `jq`. Set up
+noninteractive root SSH to all three machines and obtain each ED25519 SHA-256
+host fingerprint independently. Verify DNS, time sync, registry and package
+access, and node-to-node routing. Allow TCP 6443 to both planned API addresses
+from the operator, management host, and workload hosts. Use Pod and
+Service ranges that do not overlap each other or the host network.
+
+The signed runtime requires a CLI path other users cannot modify. If it
+rejects a shared Homebrew prefix, use the release's `install-ok.sh` with
+`--archive`, `--sha256`, and `--link`, then put `$HOME/.local/bin` first on `PATH`.
+
+**Declare the workload.** Save this as `hosts.yaml`. Substitute the actual Linux
+hostnames, private IPv4 addresses and fingerprints. The single control plane
+owns the workload API address. Keep the management host outside the inventory.
+
+```yaml
+hosts:
+  first-cp:
+    private_ip: 192.0.2.21
+    ssh_fingerprint: "SHA256:<verified fingerprint>"
+  first-worker:
+    private_ip: 192.0.2.22
+    ssh_fingerprint: "SHA256:<verified fingerprint>"
+workloads:
+  first:
+    first-cp: control-plane
+    first-worker: worker
+listeners:
+  first:
+    - {host: 192.0.2.21, port: 6443}
+```
+
+**Initialize and deploy.** In the `ok init` wizard, enter `first` as the cluster
+name and supply the management host's API bind IPv4, SSH address and fingerprint.
+The wizard verifies the signed runtime and saves the named context without a
+lifecycle approval. Kubernetes API audit logs stay on the audited hosts by default.
+
+```bash
+ok init --context first-lab --inventory hosts.yaml
+ok up
+ok status --cluster first
+ok kubeconfig --cluster first --output first.kubeconfig
+kubectl --kubeconfig first.kubeconfig get nodes
+```
+
+`ok up` provisions management and the protected v1.36.6 workload. In Production
+Mode, review the plan and type `ok` once. `ok status --cluster first` checks the
+workload, and `ok status --cluster management` checks management. Status and
+kubeconfig export require no approval. Keep the exported credentials private
+and use a new output path. The last line requires `kubectl`.
+
+**Resume or retire.** In the same context, use `ok recover` for a supported
+interrupted install or teardown. Review and approve any continuation plan it
+presents. This resumes recorded work. Backup restoration and disaster recovery
+are outside v1.2.0 scope. When finished, `ok down` tears down this single workload
+and its owned management cluster. Review the data-loss warning and type `ok` once.
+
+**Protected upgrade uses a separate topology.** For the qualified path, start
+with three control planes, one worker, and a preconfigured TCP API frontend
+for those control planes. On that v1.36.6 installation, select its context and
+replace `ha-first` with its workload name:
+
+```bash
+ok upgrade run --cluster ha-first --kubernetes-version v1.36.7
+ok upgrade verify --cluster ha-first
+```
+
+Approve the upgrade plan once with `ok`. The runtime checks each host, verifies
+the upgrade, and closes temporary grants. The verification command is read-only.
+
+[Inventory and Day-0 prerequisites](https://github.com/openkubes/ok-lab/blob/291b9998d3f037bb148a3497f9c37a048c145316/docs/day0-deployment.md) ·
+[v1.2.0 lifecycle scope](https://github.com/openkubes/ok-cluster/releases/tag/v1.2.0)
+
 ## Key capabilities
 
 - **Declarative BYOH lifecycle.** Provision, check, and tear down clusters using
