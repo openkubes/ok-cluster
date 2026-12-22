@@ -196,14 +196,16 @@ def kubectl_read(arguments: list[str]) -> Any:
         raise VerificationError(f"kubectl {' '.join(arguments)} returned invalid JSON") from error
 
 
-def kubectl_items(namespace: str, resource: str) -> dict[str, dict[str, Any]]:
-    """Return all objects of one kind in the namespace by name."""
-    answer = kubectl_read(["-n", namespace, "get", resource])
+def kubectl_items(resource: str, *scope: str) -> dict[tuple[str, str], dict[str, Any]]:
+    """Return all objects of one kind in the scope by namespace and name."""
+    answer = kubectl_read(["get", resource, *scope])
     items = answer.get("items") if isinstance(answer, dict) else None
     if not isinstance(items, list):
         raise VerificationError(f"kubectl returned no list of {resource}")
     try:
-        return {item["metadata"]["name"]: item for item in items}
+        return {
+            (item["metadata"]["namespace"], item["metadata"]["name"]): item for item in items
+        }
     except (KeyError, TypeError) as error:
         raise VerificationError(f"kubectl returned a malformed list of {resource}") from error
 
@@ -213,30 +215,41 @@ def storage_guard(
 ) -> None:
     """Refuse an install that would hide the data of an existing Prometheus or Alertmanager."""
     rendered = monitoring_storage(documents, namespace)
-    claims = kubectl_items(namespace, "persistentvolumeclaims")
-    workloads = kubectl_items(namespace, "statefulsets.apps")
+    claims = kubectl_items("persistentvolumeclaims", "-n", namespace)
+    workloads = kubectl_items("statefulsets.apps", "-n", namespace)
     at_risk = []
     for kind, name, claim_template in rendered:
         resource = MONITORING_RESOURCES[kind]
         live = {}
         if kubectl_read(["get", "customresourcedefinitions", resource, "--ignore-not-found"]):
-            live = kubectl_items(namespace, resource)
-        for other, item in live.items():
+            # In all namespaces: an earlier install can have used namespaceOverride.
+            live = kubectl_items(resource, "--all-namespaces")
+        current = live.pop((namespace, name), None)
+        for (other_namespace, other), item in live.items():
             annotations = item["metadata"].get("annotations") or {}
             if (
-                other != name
-                and annotations.get("meta.helm.sh/release-name") == release
+                annotations.get("meta.helm.sh/release-name") == release
                 and annotations.get("meta.helm.sh/release-namespace") == namespace
             ):
-                at_risk.append(f"this install removes {kind}/{other}")
-        if name in live:
-            storage = (live[name].get("spec") or {}).get("storage") or {}
+                at_risk.append(f"this install removes {kind}/{other} in namespace {other_namespace}")
+        if current is not None:
+            storage = (current.get("spec") or {}).get("storage") or {}
             if storage.get("disableMountSubPath") is not True:
                 at_risk.append(f"{kind}/{name} mounts its volume with a subPath")
         # The operator names the StatefulSets and their claims after the custom resource.
         owned = re.compile(rf"{kind.lower()}-{re.escape(name)}(?:-shard-\d+)?")
-        running = {key: item for key, item in workloads.items() if owned.fullmatch(key)}
-        if name in live and running:
+        running = {key: item for (_, key), item in workloads.items() if owned.fullmatch(key)}
+        for key, item in running.items():
+            status = item.get("status") or {}
+            if (
+                status.get("observedGeneration", 0) < item["metadata"].get("generation", 1)
+                or status.get("currentRevision") != status.get("updateRevision")
+            ):
+                at_risk.append(
+                    f"rollout of StatefulSet/{key} is not finished; "
+                    "wait for it, or accept if it is stuck"
+                )
+        if current is not None and running:
             for key, item in running.items():
                 spec = item.get("spec") or {}
                 pod = (spec.get("template") or {}).get("spec") or {}
@@ -250,7 +263,7 @@ def storage_guard(
         claim = re.compile(rf".+-{owned.pattern}-\d+")
         at_risk.extend(
             f"PVC {claim_name} exists without a running {kind}/{name}"
-            for claim_name in claims
+            for _, claim_name in claims
             if claim.fullmatch(claim_name)
         )
     if not at_risk:

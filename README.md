@@ -143,8 +143,9 @@ What happens when you accept the change:
 - Old files are not moved. They can remain in `prometheus-db/` and `alertmanager-db/` on the volumes, where retention does not remove them.
   On Talos they may exist only in the running kubelet's own filesystem and disappear with the old Pod.
 
-The check needs these read permissions: `get` on `customresourcedefinitions` (cluster-wide), and `list` on `persistentvolumeclaims`,
-`statefulsets`, `prometheuses` and `alertmanagers` in the monitoring namespace. It stops if one of them is missing.
+The check needs these read permissions: `get` on `customresourcedefinitions` (cluster-wide), `list` on `prometheuses`
+and `alertmanagers` in all namespaces, and `list` on `persistentvolumeclaims` and `statefulsets` in the monitoring namespace. It stops if one of
+them is missing, and also while a monitoring StatefulSet is still rolling out: wait for the rollout, or accept if it is stuck and this install repairs it. It does not cover reducing the number of Prometheus shards.
 
 Steps:
 

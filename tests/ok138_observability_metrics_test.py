@@ -9,6 +9,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -158,17 +159,18 @@ RELEASE = {
 }
 
 
-def live_object(name, whole=True, annotations=None):
+def live_object(name, whole=True, annotations=None, namespace="ok-observability"):
     return {
-        "metadata": {"name": name, "annotations": annotations or {}},
+        "metadata": {"name": name, "namespace": namespace, "annotations": annotations or {}},
         "spec": {"storage": {"disableMountSubPath": whole}},
     }
 
 
-def workload(name, volume, **path):
+def workload(name, volume, status=None, **path):
     mounts = [{"name": volume, **path}, {"name": "config", "subPath": "file"}]
     return {
-        "metadata": {"name": name},
+        "metadata": {"name": name, "namespace": "ok-observability", "generation": 2},
+        "status": status or {"observedGeneration": 2, "currentRevision": "a", "updateRevision": "a"},
         "spec": {
             "volumeClaimTemplates": [{"metadata": {"name": volume}}],
             "template": {"spec": {"containers": [{"volumeMounts": mounts}]}},
@@ -192,7 +194,10 @@ def fake_kubectl(
     def run(command, **options):
         if calls is not None:
             calls.append((command, options))
-        assert "get" in command and options["timeout"]
+        # kubectl accepts only global flags before the verb.
+        verb = command.index("get")
+        assert all(flag.startswith("--request-timeout=") for flag in command[1:verb]), command
+        assert options["timeout"]
         for resource, answer in (answers or {}).items():
             if resource in command:
                 if isinstance(answer, Exception):
@@ -202,11 +207,12 @@ def fake_kubectl(
             assert "--ignore-not-found" in command
             value = {"kind": "CustomResourceDefinition"} if crds else None
         elif "persistentvolumeclaims" in command:
-            value = {"items": [{"metadata": {"name": name}} for name in claims]}
+            value = {"items": [{"metadata": {"name": name, "namespace": "ok-observability"}} for name in claims]}
         elif "statefulsets.apps" in command:
             value = {"items": list(sets)}
         else:
             assert crds, "queried a custom resource whose CRD is missing"
+            assert "--all-namespaces" in command
             prometheus = "prometheuses.monitoring.coreos.com" in command
             value = {"items": list(prometheuses if prometheus else alertmanagers)}
         return subprocess.CompletedProcess(command, 0, json.dumps(value) if value else "", "")
@@ -223,6 +229,32 @@ def guard_storage(accepted="", documents=None, **state):
             "cluster-a",
             accepted,
         )
+
+
+def kubectl_syntax_test() -> None:
+    """The real kubectl must reach the network with every command of the check."""
+    kubectl = shutil.which("kubectl")
+    if not kubectl:
+        print("SKIP kubectl is not installed; its argument order is not checked")
+        return
+    calls: list = []
+    guard_storage(calls=calls)
+    with tempfile.TemporaryDirectory() as directory:
+        config = Path(directory) / "config"
+        config.write_text(json.dumps({
+            "apiVersion": "v1", "kind": "Config", "current-context": "c",
+            "clusters": [{"name": "c", "cluster": {"server": "http://127.0.0.1:1"}}],
+            "contexts": [{"name": "c", "context": {"cluster": "c"}}],
+        }), encoding="utf-8")
+        for command, _ in calls:
+            completed = subprocess.run(
+                [kubectl, *command[1:]], env={**os.environ, "KUBECONFIG": str(config), "HOME": directory},
+                check=False, capture_output=True, text=True, timeout=30,
+            )
+            check(
+                completed.returncode != 0 and "127.0.0.1:1 was refused" in completed.stderr,
+                f"kubectl accepts the arguments: {' '.join(command[1:])}",
+            )
 
 
 def storage_tests() -> None:
@@ -290,7 +322,7 @@ def storage_tests() -> None:
     old_alertmanager = live_object("ok-observability-alertmanager", whole=False)
     no_template = changed(lambda p, _: p["spec"]["storage"].pop("volumeClaimTemplate"))
     new_template = changed(lambda p, _: p["spec"]["storage"].update(volumeClaimTemplate=renamed))
-    shard = {**OLD_PROMETHEUS_SET, "metadata": {"name": "prometheus-ok-observability-prometheus-shard-1"}}
+    shard = {**OLD_PROMETHEUS_SET, "metadata": {**OLD_PROMETHEUS_SET["metadata"], "name": "prometheus-ok-observability-prometheus-shard-1"}}
     at_risk = (
         ("an old installation", {"prometheuses": [old_prometheus], "alertmanagers": [old_alertmanager], "claims": claims}, "Alertmanager/ok-observability-alertmanager mounts"),
         ("only an old Prometheus", {**whole, "prometheuses": [old_prometheus]}, "Prometheus/ok-observability-prometheus mounts"),
@@ -302,6 +334,8 @@ def storage_tests() -> None:
         ("a claim without CRDs", {"sets": (), "claims": claims[1:], "crds": False}, f"PVC {ALERTMANAGER_CLAIM} exists"),
         ("a claim of a second shard", {"sets": (), "claims": (PROMETHEUS_CLAIM[:-2] + "-shard-1-0",)}, "shard-1-0 exists"),
         ("a renamed Prometheus of this release", {**whole, "prometheuses": [live_object("before", annotations=RELEASE)]}, "removes Prometheus/before"),
+        ("a Prometheus of this release in another namespace", {"sets": (), "prometheuses": [live_object("ok-observability-prometheus", annotations=RELEASE, namespace="before")]}, "removes Prometheus/ok-observability-prometheus in namespace before"),
+        ("an Alertmanager of this release in another namespace", {"sets": (), "alertmanagers": [live_object("ok-observability-alertmanager", annotations=RELEASE, namespace="before")]}, "removes Alertmanager/ok-observability-alertmanager in namespace before"),
         ("a setting that is not applied yet", {**whole, "sets": (OLD_PROMETHEUS_SET, ALERTMANAGER_SET)}, "StatefulSet/prometheus-ok-observability-prometheus mounts"),
         ("a shard that is not updated yet", {**whole, "sets": (PROMETHEUS_SET, ALERTMANAGER_SET, shard)}, "prometheus-shard-1 mounts"),
         ("a renamed claim template", {**whole, "documents": new_template}, f"stops using volume {PROMETHEUS_VOLUME}"),
@@ -314,6 +348,24 @@ def storage_tests() -> None:
         )
         guard_storage("cluster-a", **state)
     check(True, "storage check continues when the reset is accepted for this cluster")
+
+    for message, status in (
+        ("old Pods remain", {"observedGeneration": 2, "currentRevision": "a", "updateRevision": "b"}),
+        ("the controller is behind", {"observedGeneration": 1, "currentRevision": "a", "updateRevision": "a"}),
+        ("there is no status yet", {"replicas": 0}),
+    ):
+        moving = workload("prometheus-ok-observability-prometheus", PROMETHEUS_VOLUME, status)
+        state = {**whole, "sets": (moving, ALERTMANAGER_SET)}
+        expect_rejected(
+            lambda: guard_storage(**state),
+            "rollout of StatefulSet/prometheus-ok-observability-prometheus is not finished; wait for it, or accept if it is stuck",
+            f"storage check stops while {message}",
+        )
+        guard_storage("cluster-a", **state)
+    check(True, "storage check lets an accepted install repair a stuck rollout")
+    moving = workload("prometheus-other", "data", {"replicas": 0})
+    guard_storage(**{**whole, "sets": (PROMETHEUS_SET, ALERTMANAGER_SET, moving)})
+    check(True, "storage check ignores the rollout of other workloads")
 
     for resource in (
         "customresourcedefinitions", "persistentvolumeclaims", "statefulsets.apps",
@@ -353,7 +405,7 @@ elif name == "kubectl" and "customresourcedefinitions" in arguments:
     if os.environ["STUB_LIVE"] == "old":
         print('{"kind": "CustomResourceDefinition"}')
 elif name == "kubectl" and "prometheuses.monitoring.coreos.com" in arguments:
-    print('{"items": [{"metadata": {"name": "ok-observability-prometheus"}}]}')
+    print('{"items": [{"metadata": {"namespace": "ok-observability", "name": "ok-observability-prometheus"}}]}')
 elif name == "kubectl" and "get" in arguments:
     print('{"items": []}')
 elif name == "kubectl":
@@ -536,6 +588,7 @@ def main() -> int:
     check(True, "render guard accepts metrics-and-alerting output")
 
     storage_tests()
+    kubectl_syntax_test()
     installer_storage_tests()
     reference = (ROOT / "ok-observability.ref").read_text(encoding="utf-8")
     check(
