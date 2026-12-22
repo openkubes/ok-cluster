@@ -133,8 +133,9 @@ Both CLIs are available through the [OpenKubes Homebrew tap](https://github.com/
 ## Upgrading monitoring storage
 
 Newer `ok-observability` revisions mount the whole volume for Prometheus and Alertmanager; older ones mounted a subdirectory.
-If a cluster still uses a subdirectory, or has monitoring volumes without a running installation, `make install-observability` and
-`make install-observability-metrics` stop before they change anything.
+`make install-observability` and `make install-observability-metrics` stop before they change anything if existing data would no longer
+be used: a mount still uses a subdirectory, a volume or resource of this release would be renamed or removed, or volumes exist without
+their running StatefulSet.
 
 What happens when you accept the change:
 
@@ -142,14 +143,33 @@ What happens when you accept the change:
 - Old files are not moved. They can remain in `prometheus-db/` and `alertmanager-db/` on the volumes, where retention does not remove them.
   On Talos they may exist only in the running kubelet's own filesystem and disappear with the old Pod.
 
+The check needs these read permissions: `get` on `customresourcedefinitions` (cluster-wide), and `list` on `persistentvolumeclaims`,
+`statefulsets`, `prometheuses` and `alertmanagers` in the monitoring namespace. It stops if one of them is missing.
+
 Steps:
 
-1. Export the silences and the metrics you need, and check that you can read the exports.
-2. Remove old `initContainers` lists that use `subPath` from your provider values. The installer refuses a render that still has them. If you
-   set your own `collectors` list for kube-state-metrics, leave out `secrets`.
-3. Pass your complete provider values with `OBSERVABILITY_HELM_VALUES`. The installer does not reuse values from the installed release.
-4. Run the same target again with `OBSERVABILITY_ACCEPT_STORAGE_RESET=<cluster>`. Later runs do not need it.
-5. Check that new samples arrive. Look for the old directories in the volume root, and delete them only when you no longer need the data.
+1. Look at the current volumes and their contents. This only reads:
+
+   ```bash
+   kubectl -n ok-observability get persistentvolumeclaims
+   kubectl -n ok-observability exec prometheus-ok-observability-prometheus-0 -c prometheus -- ls -la /prometheus
+   kubectl -n ok-observability exec alertmanager-ok-observability-alertmanager-0 -c alertmanager -- ls -la /alertmanager
+   ```
+
+2. Export the silences and the metrics you need, and check that you can read the exports.
+3. Remove old `initContainers` lists that use `subPath` from your provider values. The installer refuses a render that still has them. If
+   you set your own `collectors` list for kube-state-metrics, leave out `secrets`.
+4. Run the installer that the cluster already uses, with your complete provider values; values of the installed release are not reused.
+   For metrics and alerting only:
+
+   ```bash
+   make install-observability-metrics CLUSTER=<cluster> OBSERVABILITY_HELM_VALUES=<provider-values.yaml> OBSERVABILITY_ACCEPT_STORAGE_RESET=<cluster>
+   ```
+
+   For the full stack, use `make install-observability` with the same variables and your usual `OBSERVABILITY_SECRET_SOURCE` settings.
+   Later runs do not need `OBSERVABILITY_ACCEPT_STORAGE_RESET`.
+5. Check that new samples arrive. The commands from step 1 now show the volume root, including any old `prometheus-db` or `alertmanager-db`.
+   Delete such a directory only after you have restored your export somewhere else and read data from it.
 
 The certificate alerts need the cert-manager ServiceMonitor from the `openkubes` repository
 (`platform/networking/cert-manager/servicemonitor.yaml`). Without it, clusters that run cert-manager report `CertManagerMetricsAbsent`.

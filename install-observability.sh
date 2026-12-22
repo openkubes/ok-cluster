@@ -66,10 +66,12 @@ OBSERVABILITY_MODE="${OK_OBSERVABILITY_MODE:-pinned}"
 OBSERVABILITY_COMPONENTS="${OBSERVABILITY_COMPONENTS:-standard}"
 _materialise_tmp=""
 _cred_dir=""
+_values_dir=""
 
 cleanup() {
   [ -z "$_materialise_tmp" ] || rm -rf -- "$_materialise_tmp"
   [ -z "$_cred_dir" ] || rm -rf -- "$_cred_dir"
+  [ -z "$_values_dir" ] || rm -rf -- "$_values_dir"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -321,10 +323,19 @@ else
   echo "  ⚠️  this run is NOT reproducible conformance evidence; OK_OBSERVABILITY_REF is not applied"
 fi
 
+# Every render and the install use this one private copy, so an edit of the file
+# during a long run cannot bypass the storage check.
+if [ -n "${OBSERVABILITY_HELM_VALUES:-}" ]; then
+  _values_dir="$(mktemp -d)"
+  install -m 0600 -- "$OBSERVABILITY_HELM_VALUES" "$_values_dir/values.yaml"
+  OBSERVABILITY_HELM_VALUES="$_values_dir/values.yaml"
+fi
+
 # Runs before the first write in both modes. Arguments: the Helm values options.
 check_monitoring_storage() {
   helm template "$RELEASE" "$PROFILE" --namespace "$NAMESPACE" "$@" \
     | python3 "${_here}/scripts/verify_observability_metrics.py" storage-guard \
+        --release "$RELEASE" \
         --namespace "$NAMESPACE" \
         --cluster "$CLUSTER" \
         --accepted-cluster "${OBSERVABILITY_ACCEPT_STORAGE_RESET:-}"

@@ -137,17 +137,12 @@ PROMETHEUS_VOLUME = "prometheus-ok-observability-prometheus-db"
 ALERTMANAGER_VOLUME = "alertmanager-ok-observability-alertmanager-db"
 PROMETHEUS_CLAIM = f"{PROMETHEUS_VOLUME}-prometheus-ok-observability-prometheus-0"
 ALERTMANAGER_CLAIM = f"{ALERTMANAGER_VOLUME}-alertmanager-ok-observability-alertmanager-0"
-CRDS = {
-    "Prometheus": "prometheuses.monitoring.coreos.com",
-    "Alertmanager": "alertmanagers.monitoring.coreos.com",
-}
-
-
 def storage_documents() -> list[dict]:
     """The storage fields of the chart, plus subPath mounts that must stay allowed."""
     documents = metrics_documents()
     for document in documents:
-        document["spec"] = {"storage": {"disableMountSubPath": True}}
+        document["metadata"]["namespace"] = "ok-observability"
+        document["spec"] = {"storage": {"disableMountSubPath": True, "volumeClaimTemplate": {"spec": {}}}}
     documents[0]["spec"]["initContainers"] = [
         {"name": "fix", "volumeMounts": [{"name": PROMETHEUS_VOLUME, "mountPath": "/prometheus"}]}
     ]
@@ -157,25 +152,63 @@ def storage_documents() -> list[dict]:
     return documents
 
 
-def fake_kubectl(prometheus=None, alertmanager=None, claims=(), crds=True, output=None, calls=None):
-    """Answer reads like kubectl. None means the custom resource does not exist."""
-    live = {CRDS["Prometheus"]: prometheus, CRDS["Alertmanager"]: alertmanager}
+RELEASE = {
+    "meta.helm.sh/release-name": "monitoring",
+    "meta.helm.sh/release-namespace": "ok-observability",
+}
+
+
+def live_object(name, whole=True, annotations=None):
+    return {
+        "metadata": {"name": name, "annotations": annotations or {}},
+        "spec": {"storage": {"disableMountSubPath": whole}},
+    }
+
+
+def workload(name, volume, **path):
+    mounts = [{"name": volume, **path}, {"name": "config", "subPath": "file"}]
+    return {
+        "metadata": {"name": name},
+        "spec": {
+            "volumeClaimTemplates": [{"metadata": {"name": volume}}],
+            "template": {"spec": {"containers": [{"volumeMounts": mounts}]}},
+        },
+    }
+
+
+PROMETHEUS_SET = workload("prometheus-ok-observability-prometheus", PROMETHEUS_VOLUME)
+ALERTMANAGER_SET = workload("alertmanager-ok-observability-alertmanager", ALERTMANAGER_VOLUME)
+OLD_PROMETHEUS_SET = workload(
+    "prometheus-ok-observability-prometheus", PROMETHEUS_VOLUME, subPath="prometheus-db"
+)
+
+
+def fake_kubectl(
+    prometheuses=(), alertmanagers=(), sets=(PROMETHEUS_SET, ALERTMANAGER_SET), claims=(),
+    crds=True, answers=None, calls=None,
+):
+    """Answer reads like kubectl; answers replaces the reply for a resource."""
 
     def run(command, **options):
         if calls is not None:
             calls.append((command, options))
-        if output is not None:
-            if isinstance(output, Exception):
-                raise output
-            return subprocess.CompletedProcess(command, *output)
-        assert "--ignore-not-found" in command
+        assert "get" in command and options["timeout"]
+        for resource, answer in (answers or {}).items():
+            if resource in command:
+                if isinstance(answer, Exception):
+                    raise answer
+                return subprocess.CompletedProcess(command, *answer)
         if "customresourcedefinitions" in command:
+            assert "--ignore-not-found" in command
             value = {"kind": "CustomResourceDefinition"} if crds else None
         elif "persistentvolumeclaims" in command:
             value = {"items": [{"metadata": {"name": name}} for name in claims]}
+        elif "statefulsets.apps" in command:
+            value = {"items": list(sets)}
         else:
             assert crds, "queried a custom resource whose CRD is missing"
-            value = live[next(name for name in live if name in command)]
+            prometheus = "prometheuses.monitoring.coreos.com" in command
+            value = {"items": list(prometheuses if prometheus else alertmanagers)}
         return subprocess.CompletedProcess(command, 0, json.dumps(value) if value else "", "")
 
     return run
@@ -185,6 +218,7 @@ def guard_storage(accepted="", documents=None, **state):
     with mock.patch.object(verifier.subprocess, "run", side_effect=fake_kubectl(**state)):
         verifier.storage_guard(
             storage_documents() if documents is None else documents,
+            "monitoring",
             "ok-observability",
             "cluster-a",
             accepted,
@@ -203,6 +237,7 @@ def storage_tests() -> None:
 
     old_values = {"subPath": "prometheus-db"}
     renamed = {"metadata": {"name": "data"}}
+    unnamespaced = changed(lambda p, a: (p["metadata"].pop("namespace"), a["metadata"].pop("namespace")))
     for message, documents, expected in (
         ("an old render", changed(lambda p, a: (p["spec"].pop("storage"), a["spec"].pop("storage"))), "Prometheus/ok-observability-prometheus does not set"),
         ("a Prometheus without the setting", changed(lambda p, _: p["spec"].pop("storage")), "Prometheus/ok-observability-prometheus does not set"),
@@ -216,36 +251,61 @@ def storage_tests() -> None:
         ("a missing Alertmanager", storage_documents()[:1], "0 Alertmanager objects"),
         ("a second Prometheus", [*storage_documents(), storage_documents()[0]], "2 Prometheus objects"),
         ("an empty render", [None], "0 Prometheus objects"),
+        ("a Prometheus in another namespace", changed(lambda p, _: p["metadata"].update(namespace="other")), "not in namespace ok-observability"),
+        ("an Alertmanager in another namespace", changed(lambda _, a: a["metadata"].update(namespace="other")), "not in namespace ok-observability"),
     ):
         # Acceptance must never allow the way back to a subPath.
         expect_rejected(
             lambda: guard_storage("cluster-a", documents), expected, f"storage check rejects {message}"
         )
 
-    whole = {"spec": {"storage": {"disableMountSubPath": True}}}
-    old = {"spec": {"storage": {"volumeClaimTemplate": {}}}}
+    whole = {
+        "prometheuses": [live_object("ok-observability-prometheus")],
+        "alertmanagers": [live_object("ok-observability-alertmanager")],
+    }
     claims = (PROMETHEUS_CLAIM, ALERTMANAGER_CLAIM)
     calls: list = []
-    guard_storage(crds=False, calls=calls)
-    check(
-        all("get" in command and options["timeout"] for command, options in calls),
-        "storage check accepts a fresh cluster and only reads, with a timeout",
-    )
-    guard_storage()
+    guard_storage(crds=False, sets=(), calls=calls)
+    check(len(calls) == 4, "storage check accepts a fresh cluster and only reads, with a timeout")
+    guard_storage(sets=())
     check(True, "storage check accepts CRDs without an installation")
-    guard_storage(claims=("data-other-0", "x-prometheus-other-0"))
+    guard_storage(sets=(), claims=("data-other-0", "x-prometheus-other-0"))
     check(True, "storage check ignores claims of other workloads")
-    guard_storage(prometheus=whole, alertmanager=whole, claims=claims)
+    guard_storage(claims=claims, **whole)
+    guard_storage(claims=claims, documents=unnamespaced, **whole)
     check(True, "storage check accepts an installation that already uses whole volumes")
+    guard_storage(sets=(), **whole)
+    check(True, "storage check accepts custom resources that never had a volume")
+    foreign = live_object("other", annotations={**RELEASE, "meta.helm.sh/release-name": "other"})
+    elsewhere = live_object("else", annotations={**RELEASE, "meta.helm.sh/release-namespace": "other"})
+    guard_storage(
+        prometheuses=[*whole["prometheuses"], foreign, elsewhere, live_object("unmanaged")],
+        alertmanagers=whole["alertmanagers"],
+        sets=(PROMETHEUS_SET, ALERTMANAGER_SET, workload("prometheus-other", "data", subPath="x")),
+        claims=claims,
+    )
+    check(True, "storage check ignores other releases in the namespace")
 
+    old_prometheus = live_object("ok-observability-prometheus", whole=False)
+    old_alertmanager = live_object("ok-observability-alertmanager", whole=False)
+    no_template = changed(lambda p, _: p["spec"]["storage"].pop("volumeClaimTemplate"))
+    new_template = changed(lambda p, _: p["spec"]["storage"].update(volumeClaimTemplate=renamed))
+    shard = {**OLD_PROMETHEUS_SET, "metadata": {"name": "prometheus-ok-observability-prometheus-shard-1"}}
     at_risk = (
-        ("an old installation", {"prometheus": old, "alertmanager": old, "claims": claims}, "Alertmanager/ok-observability-alertmanager mounts"),
-        ("only an old Prometheus", {"prometheus": old, "alertmanager": whole}, "Prometheus/ok-observability-prometheus mounts"),
-        ("only an old Alertmanager", {"prometheus": whole, "alertmanager": old}, "Alertmanager/ok-observability-alertmanager mounts"),
-        ("the live setting as a string", {"prometheus": {"spec": {"storage": {"disableMountSubPath": "true"}}}, "alertmanager": whole}, "Prometheus/"),
-        ("claims without their owners", {"claims": claims}, f"PVC {PROMETHEUS_CLAIM} exists"),
-        ("a claim without CRDs", {"claims": claims[1:], "crds": False}, f"PVC {ALERTMANAGER_CLAIM} exists"),
-        ("a claim of a second shard", {"claims": (PROMETHEUS_CLAIM[:-2] + "-shard-1-0",)}, "shard-1-0 exists"),
+        ("an old installation", {"prometheuses": [old_prometheus], "alertmanagers": [old_alertmanager], "claims": claims}, "Alertmanager/ok-observability-alertmanager mounts"),
+        ("only an old Prometheus", {**whole, "prometheuses": [old_prometheus]}, "Prometheus/ok-observability-prometheus mounts"),
+        ("only an old Alertmanager", {**whole, "alertmanagers": [old_alertmanager]}, "Alertmanager/ok-observability-alertmanager mounts"),
+        ("the live setting as a string", {**whole, "prometheuses": [live_object("ok-observability-prometheus", whole="true")]}, "Prometheus/"),
+        ("claims without their owners", {"sets": (), "claims": claims}, f"PVC {PROMETHEUS_CLAIM} exists"),
+        ("claims with a leftover StatefulSet", {"claims": claims}, f"PVC {PROMETHEUS_CLAIM} exists"),
+        ("claims without their StatefulSet", {**whole, "sets": (ALERTMANAGER_SET,), "claims": claims}, f"PVC {PROMETHEUS_CLAIM} exists"),
+        ("a claim without CRDs", {"sets": (), "claims": claims[1:], "crds": False}, f"PVC {ALERTMANAGER_CLAIM} exists"),
+        ("a claim of a second shard", {"sets": (), "claims": (PROMETHEUS_CLAIM[:-2] + "-shard-1-0",)}, "shard-1-0 exists"),
+        ("a renamed Prometheus of this release", {**whole, "prometheuses": [live_object("before", annotations=RELEASE)]}, "removes Prometheus/before"),
+        ("a setting that is not applied yet", {**whole, "sets": (OLD_PROMETHEUS_SET, ALERTMANAGER_SET)}, "StatefulSet/prometheus-ok-observability-prometheus mounts"),
+        ("a shard that is not updated yet", {**whole, "sets": (PROMETHEUS_SET, ALERTMANAGER_SET, shard)}, "prometheus-shard-1 mounts"),
+        ("a renamed claim template", {**whole, "documents": new_template}, f"stops using volume {PROMETHEUS_VOLUME}"),
+        ("a render without a claim template", {**whole, "documents": no_template}, f"stops using volume {PROMETHEUS_VOLUME}"),
     )
     for message, state, expected in at_risk:
         expect_rejected(lambda: guard_storage(**state), expected, f"storage check stops for {message}")
@@ -255,14 +315,24 @@ def storage_tests() -> None:
         guard_storage("cluster-a", **state)
     check(True, "storage check continues when the reset is accepted for this cluster")
 
-    for message, output, expected in (
-        ("a failed query", (1, "", "Forbidden"), "failed: Forbidden"),
-        ("a timeout", subprocess.TimeoutExpired("kubectl", 30), "timed out"),
-        ("invalid JSON", (0, "{", ""), "invalid JSON"),
-        ("a JSON value that is no object", (0, "[]", ""), "returned no object"),
+    for resource in (
+        "customresourcedefinitions", "persistentvolumeclaims", "statefulsets.apps",
+        "prometheuses.monitoring.coreos.com", "alertmanagers.monitoring.coreos.com",
+    ):
+        for message, answer, expected in (
+            ("a failed query", (1, "", "Forbidden"), "failed: Forbidden"),
+            ("a timeout", subprocess.TimeoutExpired("kubectl", 30), "timed out"),
+            ("invalid JSON", (0, "{", ""), "invalid JSON"),
+        ):
+            expect_rejected(
+                lambda: guard_storage("cluster-a", answers={resource: answer}), expected, f"storage check treats {message} of {resource} as an error"
+            )
+    for message, answer in (
+        ("no output", ""), ("no object", "[]"), ("no items", "{}"), ("null items", '{"items": null}'),
+        ("items that are no list", '{"items": {}}'), ("an item without a name", '{"items": [{"metadata": {}}]}'), ("an item that is no object", '{"items": [null]}'),
     ):
         expect_rejected(
-            lambda: guard_storage("cluster-a", output=output), expected, f"storage check treats {message} as an error"
+            lambda: guard_storage("cluster-a", answers={"persistentvolumeclaims": (0, answer, "")}), "list of persistentvolumeclaims", f"storage check rejects a list with {message}"
         )
 
 
@@ -274,14 +344,18 @@ root = Path(os.environ["STUB_ROOT"])
 with (root / "calls").open("a") as log:
     log.write(json.dumps([name, *arguments]) + "\\n")
 if name == "helm" and arguments[0] == "template":
+    values = Path(arguments[-1])
+    with (root / "values").open("a") as log:
+        log.write(json.dumps([str(values), oct(values.stat().st_mode & 0o777), values.read_text()]) + "\\n")
+    (root / "provider.yaml").write_text("edited: later\\n")
     print((root / "render").read_text())
 elif name == "kubectl" and "customresourcedefinitions" in arguments:
     if os.environ["STUB_LIVE"] == "old":
         print('{"kind": "CustomResourceDefinition"}')
-elif name == "kubectl" and "persistentvolumeclaims" in arguments:
-    print('{"items": []}')
+elif name == "kubectl" and "prometheuses.monitoring.coreos.com" in arguments:
+    print('{"items": [{"metadata": {"name": "ok-observability-prometheus"}}]}')
 elif name == "kubectl" and "get" in arguments:
-    print('{"spec": {}}')
+    print('{"items": []}')
 elif name == "kubectl":
     sys.exit(9)  # The first write: far enough for this test.
 """
@@ -309,13 +383,14 @@ def installer_storage_tests() -> None:
         (root / "passwords.yaml").write_text(
             "grafanaAdminPassword: a\nopensearchAdminPassword: b\n", encoding="utf-8"
         )
-        (root / "provider.yaml").write_text("{}\n", encoding="utf-8")
         render = storage_documents()
         old_render = copy.deepcopy(render)
         old_render[0]["spec"].pop("storage")
 
         def install(component, live, accepted, documents):
             (root / "calls").write_text("", encoding="utf-8")
+            (root / "values").write_text("", encoding="utf-8")
+            (root / "provider.yaml").write_text("provider: original\n", encoding="utf-8")
             (root / "render").write_text(verifier.yaml.safe_dump_all(documents), encoding="utf-8")
             completed = subprocess.run(
                 ["bash", str(ROOT / "install-observability.sh")],
@@ -346,8 +421,8 @@ def installer_storage_tests() -> None:
                 if (call[0] == "kubectl" and "get" not in call)
                 or (call[0] == "helm" and call[1] not in ("template", "dependency"))
             ]
-            templates = [call for call in calls if call[:2] == ["helm", "template"]]
-            return completed, writes, templates
+            values = [json.loads(line) for line in (root / "values").read_text().splitlines()]
+            return completed, writes, values
 
         for component in ("metrics", "standard"):
             for message, live, accepted, documents, expected in (
@@ -355,14 +430,14 @@ def installer_storage_tests() -> None:
                 ("acceptance for another cluster", "old", "cluster-b", render, "OBSERVABILITY_ACCEPT_STORAGE_RESET=cluster-a"),
                 ("an old revision, even when accepted", "old", "cluster-a", old_render, "does not set storage.disableMountSubPath"),
             ):
-                completed, writes, templates = install(component, live, accepted, documents)
+                completed, writes, values = install(component, live, accepted, documents)
                 check(
                     completed.returncode != 0 and expected in completed.stderr and not writes,
                     f"{component} installer stops before any write for {message}",
                 )
                 check(
-                    str(root / "provider.yaml") in templates[0],
-                    f"{component} installer checks the render with the provider values ({message})",
+                    values[0][1:] == ["0o600", "provider: original\n"] and not Path(values[0][0]).exists(),
+                    f"{component} installer checks a private copy of the provider values ({message})",
                 )
             for message, live, accepted in (("a fresh cluster", "fresh", ""), ("an accepted reset", "old", "cluster-a")):
                 _, writes, _ = install(component, live, accepted, render)
