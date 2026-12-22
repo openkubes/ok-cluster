@@ -4,8 +4,11 @@
 from __future__ import annotations
 
 import ast
+import copy
 import importlib.util
+import json
 import os
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -130,6 +133,245 @@ def run_live_with(responses, monotonic_values):
         )
 
 
+PROMETHEUS_VOLUME = "prometheus-ok-observability-prometheus-db"
+ALERTMANAGER_VOLUME = "alertmanager-ok-observability-alertmanager-db"
+PROMETHEUS_CLAIM = f"{PROMETHEUS_VOLUME}-prometheus-ok-observability-prometheus-0"
+ALERTMANAGER_CLAIM = f"{ALERTMANAGER_VOLUME}-alertmanager-ok-observability-alertmanager-0"
+CRDS = {
+    "Prometheus": "prometheuses.monitoring.coreos.com",
+    "Alertmanager": "alertmanagers.monitoring.coreos.com",
+}
+
+
+def storage_documents() -> list[dict]:
+    """The storage fields of the chart, plus subPath mounts that must stay allowed."""
+    documents = metrics_documents()
+    for document in documents:
+        document["spec"] = {"storage": {"disableMountSubPath": True}}
+    documents[0]["spec"]["initContainers"] = [
+        {"name": "fix", "volumeMounts": [{"name": PROMETHEUS_VOLUME, "mountPath": "/prometheus"}]}
+    ]
+    documents[1]["spec"]["volumeMounts"] = [
+        {"name": "web-config", "mountPath": "/etc/web", "subPath": "web-config.yaml"}
+    ]
+    return documents
+
+
+def fake_kubectl(prometheus=None, alertmanager=None, claims=(), crds=True, output=None, calls=None):
+    """Answer reads like kubectl. None means the custom resource does not exist."""
+    live = {CRDS["Prometheus"]: prometheus, CRDS["Alertmanager"]: alertmanager}
+
+    def run(command, **options):
+        if calls is not None:
+            calls.append((command, options))
+        if output is not None:
+            if isinstance(output, Exception):
+                raise output
+            return subprocess.CompletedProcess(command, *output)
+        assert "--ignore-not-found" in command
+        if "customresourcedefinitions" in command:
+            value = {"kind": "CustomResourceDefinition"} if crds else None
+        elif "persistentvolumeclaims" in command:
+            value = {"items": [{"metadata": {"name": name}} for name in claims]}
+        else:
+            assert crds, "queried a custom resource whose CRD is missing"
+            value = live[next(name for name in live if name in command)]
+        return subprocess.CompletedProcess(command, 0, json.dumps(value) if value else "", "")
+
+    return run
+
+
+def guard_storage(accepted="", documents=None, **state):
+    with mock.patch.object(verifier.subprocess, "run", side_effect=fake_kubectl(**state)):
+        verifier.storage_guard(
+            storage_documents() if documents is None else documents,
+            "ok-observability",
+            "cluster-a",
+            accepted,
+        )
+
+
+def storage_tests() -> None:
+    def changed(change):
+        documents = storage_documents()
+        change(*documents)
+        return documents
+
+    def add_mount(field, **path):
+        mount = {"name": PROMETHEUS_VOLUME, "mountPath": "/prometheus", **path}
+        return lambda prometheus, _: prometheus["spec"].update({field: [{"volumeMounts": [mount]}]})
+
+    old_values = {"subPath": "prometheus-db"}
+    renamed = {"metadata": {"name": "data"}}
+    for message, documents, expected in (
+        ("an old render", changed(lambda p, a: (p["spec"].pop("storage"), a["spec"].pop("storage"))), "Prometheus/ok-observability-prometheus does not set"),
+        ("a Prometheus without the setting", changed(lambda p, _: p["spec"].pop("storage")), "Prometheus/ok-observability-prometheus does not set"),
+        ("an Alertmanager without the setting", changed(lambda _, a: a["spec"].pop("storage")), "Alertmanager/ok-observability-alertmanager does not set"),
+        ("the setting as a string", changed(lambda p, _: p["spec"]["storage"].update(disableMountSubPath="true")), "does not set"),
+        ("old initContainers from provider values", changed(add_mount("initContainers", **old_values)), "remove old initContainers"),
+        ("a container with subPath", changed(add_mount("containers", **old_values)), "with a subPath"),
+        ("a data mount with subPathExpr", changed(add_mount("initContainers", subPathExpr="$(POD)")), "with a subPath"),
+        ("a top-level data mount with subPath", changed(lambda _, a: a["spec"].update(volumeMounts=[{"name": ALERTMANAGER_VOLUME, "subPath": "x"}])), "with a subPath"),
+        ("a renamed data volume with subPath", changed(lambda _, a: (a["spec"]["storage"].update(volumeClaimTemplate=renamed), a["spec"].update(volumeMounts=[{"name": "data", "subPath": "x"}]))), "with a subPath"),
+        ("a missing Alertmanager", storage_documents()[:1], "0 Alertmanager objects"),
+        ("a second Prometheus", [*storage_documents(), storage_documents()[0]], "2 Prometheus objects"),
+        ("an empty render", [None], "0 Prometheus objects"),
+    ):
+        # Acceptance must never allow the way back to a subPath.
+        expect_rejected(
+            lambda: guard_storage("cluster-a", documents), expected, f"storage check rejects {message}"
+        )
+
+    whole = {"spec": {"storage": {"disableMountSubPath": True}}}
+    old = {"spec": {"storage": {"volumeClaimTemplate": {}}}}
+    claims = (PROMETHEUS_CLAIM, ALERTMANAGER_CLAIM)
+    calls: list = []
+    guard_storage(crds=False, calls=calls)
+    check(
+        all("get" in command and options["timeout"] for command, options in calls),
+        "storage check accepts a fresh cluster and only reads, with a timeout",
+    )
+    guard_storage()
+    check(True, "storage check accepts CRDs without an installation")
+    guard_storage(claims=("data-other-0", "x-prometheus-other-0"))
+    check(True, "storage check ignores claims of other workloads")
+    guard_storage(prometheus=whole, alertmanager=whole, claims=claims)
+    check(True, "storage check accepts an installation that already uses whole volumes")
+
+    at_risk = (
+        ("an old installation", {"prometheus": old, "alertmanager": old, "claims": claims}, "Alertmanager/ok-observability-alertmanager mounts"),
+        ("only an old Prometheus", {"prometheus": old, "alertmanager": whole}, "Prometheus/ok-observability-prometheus mounts"),
+        ("only an old Alertmanager", {"prometheus": whole, "alertmanager": old}, "Alertmanager/ok-observability-alertmanager mounts"),
+        ("the live setting as a string", {"prometheus": {"spec": {"storage": {"disableMountSubPath": "true"}}}, "alertmanager": whole}, "Prometheus/"),
+        ("claims without their owners", {"claims": claims}, f"PVC {PROMETHEUS_CLAIM} exists"),
+        ("a claim without CRDs", {"claims": claims[1:], "crds": False}, f"PVC {ALERTMANAGER_CLAIM} exists"),
+        ("a claim of a second shard", {"claims": (PROMETHEUS_CLAIM[:-2] + "-shard-1-0",)}, "shard-1-0 exists"),
+    )
+    for message, state, expected in at_risk:
+        expect_rejected(lambda: guard_storage(**state), expected, f"storage check stops for {message}")
+        expect_rejected(
+            lambda: guard_storage("cluster-b", **state), "OBSERVABILITY_ACCEPT_STORAGE_RESET=cluster-a", f"acceptance for another cluster does not cover {message}"
+        )
+        guard_storage("cluster-a", **state)
+    check(True, "storage check continues when the reset is accepted for this cluster")
+
+    for message, output, expected in (
+        ("a failed query", (1, "", "Forbidden"), "failed: Forbidden"),
+        ("a timeout", subprocess.TimeoutExpired("kubectl", 30), "timed out"),
+        ("invalid JSON", (0, "{", ""), "invalid JSON"),
+        ("a JSON value that is no object", (0, "[]", ""), "returned no object"),
+    ):
+        expect_rejected(
+            lambda: guard_storage("cluster-a", output=output), expected, f"storage check treats {message} as an error"
+        )
+
+
+STUB = """#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+name, arguments = Path(sys.argv[0]).name, sys.argv[1:]
+root = Path(os.environ["STUB_ROOT"])
+with (root / "calls").open("a") as log:
+    log.write(json.dumps([name, *arguments]) + "\\n")
+if name == "helm" and arguments[0] == "template":
+    print((root / "render").read_text())
+elif name == "kubectl" and "customresourcedefinitions" in arguments:
+    if os.environ["STUB_LIVE"] == "old":
+        print('{"kind": "CustomResourceDefinition"}')
+elif name == "kubectl" and "persistentvolumeclaims" in arguments:
+    print('{"items": []}')
+elif name == "kubectl" and "get" in arguments:
+    print('{"spec": {}}')
+elif name == "kubectl":
+    sys.exit(9)  # The first write: far enough for this test.
+"""
+
+
+def installer_storage_tests() -> None:
+    """Run the real installer with stubbed helm and kubectl, up to its first write."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        source = root / "source"
+        for path in (
+            "implementations/prometheus/values.yaml",
+            "alerting/prometheus-rules.yaml",
+            "alerting/alertmanager-values.yaml",
+            "profiles/ok-observability-standard/values.yaml",
+        ):
+            (source / path).parent.mkdir(parents=True, exist_ok=True)
+            (source / path).write_text("{}\n", encoding="utf-8")
+        binaries = root / "bin"
+        binaries.mkdir()
+        for name in ("helm", "kubectl"):
+            (binaries / name).write_text(STUB, encoding="utf-8")
+            (binaries / name).chmod(0o755)
+        (root / "kubeconfig").touch()
+        (root / "passwords.yaml").write_text(
+            "grafanaAdminPassword: a\nopensearchAdminPassword: b\n", encoding="utf-8"
+        )
+        (root / "provider.yaml").write_text("{}\n", encoding="utf-8")
+        render = storage_documents()
+        old_render = copy.deepcopy(render)
+        old_render[0]["spec"].pop("storage")
+
+        def install(component, live, accepted, documents):
+            (root / "calls").write_text("", encoding="utf-8")
+            (root / "render").write_text(verifier.yaml.safe_dump_all(documents), encoding="utf-8")
+            completed = subprocess.run(
+                ["bash", str(ROOT / "install-observability.sh")],
+                env=dict(
+                    os.environ,
+                    PATH=f"{binaries}:{os.environ['PATH']}",
+                    STUB_ROOT=str(root),
+                    STUB_LIVE=live,
+                    CLUSTER="cluster-a",
+                    KUBECONFIG_PATH=str(root / "kubeconfig"),
+                    OK_OBSERVABILITY_PATH=str(source),
+                    OK_OBSERVABILITY_MODE="worktree",
+                    OBSERVABILITY_COMPONENTS=component,
+                    OBSERVABILITY_SECRET_SOURCE="file",
+                    OBSERVABILITY_VALUES=str(root / "passwords.yaml"),
+                    OBSERVABILITY_HELM_VALUES=str(root / "provider.yaml"),
+                    OBSERVABILITY_ACCEPT_STORAGE_RESET=accepted,
+                ),
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            calls = [json.loads(line) for line in (root / "calls").read_text().splitlines()]
+            writes = [
+                call
+                for call in calls
+                if (call[0] == "kubectl" and "get" not in call)
+                or (call[0] == "helm" and call[1] not in ("template", "dependency"))
+            ]
+            templates = [call for call in calls if call[:2] == ["helm", "template"]]
+            return completed, writes, templates
+
+        for component in ("metrics", "standard"):
+            for message, live, accepted, documents, expected in (
+                ("an old installation", "old", "", render, "OBSERVABILITY_ACCEPT_STORAGE_RESET=cluster-a"),
+                ("acceptance for another cluster", "old", "cluster-b", render, "OBSERVABILITY_ACCEPT_STORAGE_RESET=cluster-a"),
+                ("an old revision, even when accepted", "old", "cluster-a", old_render, "does not set storage.disableMountSubPath"),
+            ):
+                completed, writes, templates = install(component, live, accepted, documents)
+                check(
+                    completed.returncode != 0 and expected in completed.stderr and not writes,
+                    f"{component} installer stops before any write for {message}",
+                )
+                check(
+                    str(root / "provider.yaml") in templates[0],
+                    f"{component} installer checks the render with the provider values ({message})",
+                )
+            for message, live, accepted in (("a fresh cluster", "fresh", ""), ("an accepted reset", "old", "cluster-a")):
+                _, writes, _ = install(component, live, accepted, render)
+                check(
+                    any("namespace" in call for call in writes),
+                    f"{component} installer continues for {message}",
+                )
+
+
 def make_recipe(name: str) -> str:
     lines = (ROOT / "Makefile").read_text(encoding="utf-8").splitlines()
     start = next(index for index, line in enumerate(lines) if line.startswith(name + ":"))
@@ -218,6 +460,14 @@ def main() -> int:
     verifier.render_guard(metrics_documents(), values())
     check(True, "render guard accepts metrics-and-alerting output")
 
+    storage_tests()
+    installer_storage_tests()
+    reference = (ROOT / "ok-observability.ref").read_text(encoding="utf-8")
+    check(
+        re.fullmatch(r"[0-9a-f]{40}\n", reference) is not None,
+        "ok-observability.ref is one full commit SHA",
+    )
+
     down_targets, _ = api_payload(DOWN_TARGET)
     expect_rejected(
         lambda: run_live_with([down_targets], [0, 0, 2]),
@@ -263,6 +513,7 @@ def main() -> int:
         "OK_OBSERVABILITY_REF",
         "OBSERVABILITY_VALUES",
         "OBSERVABILITY_HELM_VALUES",
+        "OBSERVABILITY_ACCEPT_STORAGE_RESET",
         "OBSERVABILITY_SECRET_SOURCE",
         "OBSERVABILITY_SECRET_SOURCES",
         "VAULT_ADDR",

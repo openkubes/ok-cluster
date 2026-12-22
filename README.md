@@ -130,6 +130,30 @@ v1.2.0 scope. See the [release notes](https://github.com/openkubes/ok-cluster/re
 
 Both CLIs are available through the [OpenKubes Homebrew tap](https://github.com/openkubes/homebrew-tap).
 
+## Upgrading monitoring storage
+
+Newer `ok-observability` revisions mount the whole volume for Prometheus and Alertmanager; older ones mounted a subdirectory.
+If a cluster still uses a subdirectory, or has monitoring volumes without a running installation, `make install-observability` and
+`make install-observability-metrics` stop before they change anything.
+
+What happens when you accept the change:
+
+- Prometheus starts without its old metrics. Alertmanager loses its silences and notification log, so silenced alerts fire again.
+- Old files are not moved. They can remain in `prometheus-db/` and `alertmanager-db/` on the volumes, where retention does not remove them.
+  On Talos they may exist only in the running kubelet's own filesystem and disappear with the old Pod.
+
+Steps:
+
+1. Export the silences and the metrics you need, and check that you can read the exports.
+2. Remove old `initContainers` lists that use `subPath` from your provider values. The installer refuses a render that still has them. If you
+   set your own `collectors` list for kube-state-metrics, leave out `secrets`.
+3. Pass your complete provider values with `OBSERVABILITY_HELM_VALUES`. The installer does not reuse values from the installed release.
+4. Run the same target again with `OBSERVABILITY_ACCEPT_STORAGE_RESET=<cluster>`. Later runs do not need it.
+5. Check that new samples arrive. Look for the old directories in the volume root, and delete them only when you no longer need the data.
+
+The certificate alerts need the cert-manager ServiceMonitor from the `openkubes` repository
+(`platform/networking/cert-manager/servicemonitor.yaml`). Without it, clusters that run cert-manager report `CertManagerMetricsAbsent`.
+
 ## Documentation and resources
 
 - [OpenKubes website](https://openkubes.org/)
