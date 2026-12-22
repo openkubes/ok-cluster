@@ -57,11 +57,11 @@ class Renderer(unittest.TestCase):
         result = self.run_renderer(self.untouched + pack(self.role) + self.binding + other)
         self.assertEqual(result.returncode, 0, result.stderr)
         output = result.stdout.decode()
-        self.assertTrue(output.startswith(self.untouched))
+        self.assertIn(self.untouched, output)
         self.assertIn(self.binding + other, output)
         docs = list(yaml.safe_load_all(output))
-        self.assertEqual(docs[1]["rules"], [KEPT])
-        own, own_binding, zot, zot_binding = docs[-4:]
+        self.assertEqual(docs[5]["rules"], [KEPT])
+        own, zot, own_binding, zot_binding = docs[:4]
         self.assertEqual(own, obj("Role", NAME + "-managed-workloads", NS, rules=[WORK, CREDENTIALS]))
         self.assertEqual(zot, obj("Role", NAME + "-scrape-credentials", "zot", rules=[{
             "apiGroups": [""], "resources": ["secrets"], "verbs": ["get"],
@@ -71,6 +71,19 @@ class Renderer(unittest.TestCase):
             self.assertEqual(binding_doc["metadata"], role["metadata"])
             self.assertEqual(binding_doc["roleRef"], {"apiGroup": API, "name": role["metadata"]["name"], "kind": "Role"})
             self.assertEqual(binding_doc["subjects"], [SA])
+
+    def test_scoped_grants_precede_the_cluster_role_and_deployment(self):
+        deployment = "---\nkind: Deployment\napiVersion: apps/v1\nmetadata: {name: ok-observability-operator}\n"
+        original = self.untouched + pack(self.role) + self.binding + deployment
+        for source in (original, original.removeprefix("---\n"), pack(self.role).removeprefix("---\n") + deployment):
+            with self.subTest(source=source[:30]):
+                result = self.run_renderer(source)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                docs = list(yaml.safe_load_all(result.stdout))
+                self.assertEqual([(doc["kind"], doc["metadata"].get("namespace")) for doc in docs[:4]],
+                                 [("Role", NS), ("Role", "zot"), ("RoleBinding", NS), ("RoleBinding", "zot")])
+                self.assertEqual([doc["kind"] for doc in docs[4:] if doc["kind"] in {"ClusterRole", "Deployment"}],
+                                 ["ClusterRole", "Deployment"])
 
     def test_absent_target(self):
         self.refused("missing operator ClusterRole", self.untouched)

@@ -79,8 +79,8 @@ def render(source):
     if not any(doc is not None for doc in documents):
         raise Refusal("empty input")
     # Keep original byte ranges for all documents except the one ClusterRole.
-    starts = [event.start_mark.index for event in yaml.parse(source) if isinstance(event, DocumentStartEvent)]
-    starts[0] = 0
+    events = [event for event in yaml.parse(source) if isinstance(event, DocumentStartEvent)]
+    starts = [0, *(event.start_mark.index for event in events[1:])]
     chunks = [source[start:end] for start, end in zip(starts, starts[1:] + [len(source)])]
     rbac = {}
     for doc in documents:
@@ -111,9 +111,11 @@ def render(source):
     if any(grants_protected(rule) for rule in kept):
         raise Refusal("another operator ClusterRole rule grants protected resources")
 
-    added = namespaced_grants(NS, "managed-workloads", EXPECTED) + namespaced_grants("zot", "scrape-credentials", [
+    own_role, own_binding = namespaced_grants(NS, "managed-workloads", EXPECTED)
+    zot_role, zot_binding = namespaced_grants("zot", "scrape-credentials", [
         {"apiGroups": [""], "resources": ["secrets"], "resourceNames": ["zot-server-tls", "zot-machine-identities"], "verbs": ["get"]},
     ])
+    added = [own_role, zot_role, own_binding, zot_binding]
     if any(identity(doc) in rbac for doc in added):
         raise Refusal("a scoped operator RBAC object already exists in the render")
 
@@ -134,8 +136,12 @@ def render(source):
     index = next(i for i, doc in enumerate(documents) if doc is target)
     target["rules"] = kept
     chunks[index] = yaml.safe_dump(target, sort_keys=False, explicit_start=True)
-    output = "".join(chunks)
-    return output + ("" if output.endswith("\n") else "\n") + yaml.safe_dump_all(added, sort_keys=False, explicit_start=True)
+    # Helm applies this stream in order. Add the grants before narrowing the
+    # ClusterRole or starting the operator's new Pod.
+    prefix = yaml.safe_dump_all(added, sort_keys=False, explicit_start=True, explicit_end=True)
+    if index != 0 and not events[0].explicit:
+        prefix += "---\n"
+    return prefix + "".join(chunks)
 
 
 if __name__ == "__main__":
