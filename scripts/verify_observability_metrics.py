@@ -126,6 +126,13 @@ MONITORING_RESOURCES = {
 }
 
 
+def used_claim_template(storage: dict[str, Any]) -> dict[str, Any] | None:
+    """Return the claim template the operator uses. emptyDir and ephemeral, even {}, win over it."""
+    if storage.get("emptyDir") is not None or storage.get("ephemeral") is not None:
+        return None
+    return storage.get("volumeClaimTemplate")
+
+
 def subpath_mount(spec: dict[str, Any], volume: str) -> bool:
     """Whether any mount of the volume in a Pod template or custom resource spec uses a subPath."""
     mounts = list(spec.get("volumeMounts") or [])
@@ -161,7 +168,7 @@ def monitoring_storage(documents: list[Any], namespace: str) -> list[tuple[str, 
             raise VerificationError(
                 f"rendered {kind}/{name} does not set storage.disableMountSubPath to true"
             )
-        template = storage.get("volumeClaimTemplate")
+        template = used_claim_template(storage)
         volume = ((template or {}).get("metadata") or {}).get("name") or f"{kind.lower()}-{name}-db"
         if subpath_mount(spec, volume):
             raise VerificationError(
@@ -225,6 +232,7 @@ def storage_guard(
             # In all namespaces: an earlier install can have used namespaceOverride.
             live = kubectl_items(resource, "--all-namespaces")
         current = live.pop((namespace, name), None)
+        current_claim = None
         for (other_namespace, other), item in live.items():
             annotations = item["metadata"].get("annotations") or {}
             if (
@@ -234,6 +242,7 @@ def storage_guard(
                 at_risk.append(f"this install removes {kind}/{other} in namespace {other_namespace}")
         if current is not None:
             storage = (current.get("spec") or {}).get("storage") or {}
+            current_claim = used_claim_template(storage)
             if storage.get("disableMountSubPath") is not True:
                 at_risk.append(f"{kind}/{name} mounts its volume with a subPath")
         # The operator names the StatefulSets and their claims after the custom resource.
@@ -249,20 +258,19 @@ def storage_guard(
                     f"rollout of StatefulSet/{key} is not finished; "
                     "wait for it, or accept if it is stuck"
                 )
-        if current is not None and running:
-            for key, item in running.items():
-                spec = item.get("spec") or {}
-                pod = (spec.get("template") or {}).get("spec") or {}
-                for template in spec.get("volumeClaimTemplates") or []:
-                    volume = template["metadata"]["name"]
-                    if subpath_mount(pod, volume):
-                        at_risk.append(f"StatefulSet/{key} mounts {volume} with a subPath")
-                    if volume != claim_template:
-                        at_risk.append(f"this install stops using volume {volume} of StatefulSet/{key}")
+            spec = item.get("spec") or {}
+            pod = (spec.get("template") or {}).get("spec") or {}
+            for template in spec.get("volumeClaimTemplates") or []:
+                volume = template["metadata"]["name"]
+                if subpath_mount(pod, volume):
+                    at_risk.append(f"StatefulSet/{key} mounts {volume} with a subPath")
+                if volume != claim_template:
+                    at_risk.append(f"this install stops using volume {volume} of StatefulSet/{key}")
+        if running and current_claim is not None:
             continue
         claim = re.compile(rf".+-{owned.pattern}-\d+")
         at_risk.extend(
-            f"PVC {claim_name} exists without a running {kind}/{name}"
+            f"PVC {claim_name} is not used by a running {kind}/{name}"
             for _, claim_name in claims
             if claim.fullmatch(claim_name)
         )

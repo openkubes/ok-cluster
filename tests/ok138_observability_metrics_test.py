@@ -159,10 +159,10 @@ RELEASE = {
 }
 
 
-def live_object(name, whole=True, annotations=None, namespace="ok-observability"):
+def live_object(name, whole=True, annotations=None, namespace="ok-observability", storage=None):
     return {
         "metadata": {"name": name, "namespace": namespace, "annotations": annotations or {}},
-        "spec": {"storage": {"disableMountSubPath": whole}},
+        "spec": {"storage": {"disableMountSubPath": whole, "volumeClaimTemplate": {"spec": {}}, **(storage or {})}},
     }
 
 
@@ -328,11 +328,11 @@ def storage_tests() -> None:
         ("only an old Prometheus", {**whole, "prometheuses": [old_prometheus]}, "Prometheus/ok-observability-prometheus mounts"),
         ("only an old Alertmanager", {**whole, "alertmanagers": [old_alertmanager]}, "Alertmanager/ok-observability-alertmanager mounts"),
         ("the live setting as a string", {**whole, "prometheuses": [live_object("ok-observability-prometheus", whole="true")]}, "Prometheus/"),
-        ("claims without their owners", {"sets": (), "claims": claims}, f"PVC {PROMETHEUS_CLAIM} exists"),
-        ("claims with a leftover StatefulSet", {"claims": claims}, f"PVC {PROMETHEUS_CLAIM} exists"),
-        ("claims without their StatefulSet", {**whole, "sets": (ALERTMANAGER_SET,), "claims": claims}, f"PVC {PROMETHEUS_CLAIM} exists"),
-        ("a claim without CRDs", {"sets": (), "claims": claims[1:], "crds": False}, f"PVC {ALERTMANAGER_CLAIM} exists"),
-        ("a claim of a second shard", {"sets": (), "claims": (PROMETHEUS_CLAIM[:-2] + "-shard-1-0",)}, "shard-1-0 exists"),
+        ("claims without their owners", {"sets": (), "claims": claims}, f"PVC {PROMETHEUS_CLAIM} is not used"),
+        ("claims with a leftover StatefulSet", {"claims": claims}, f"PVC {PROMETHEUS_CLAIM} is not used"),
+        ("claims without their StatefulSet", {**whole, "sets": (ALERTMANAGER_SET,), "claims": claims}, f"PVC {PROMETHEUS_CLAIM} is not used"),
+        ("a claim without CRDs", {"sets": (), "claims": claims[1:], "crds": False}, f"PVC {ALERTMANAGER_CLAIM} is not used"),
+        ("a claim of a second shard", {"sets": (), "claims": (PROMETHEUS_CLAIM[:-2] + "-shard-1-0",)}, "shard-1-0 is not used"),
         ("a renamed Prometheus of this release", {**whole, "prometheuses": [live_object("before", annotations=RELEASE)]}, "removes Prometheus/before"),
         ("a Prometheus of this release in another namespace", {"sets": (), "prometheuses": [live_object("ok-observability-prometheus", annotations=RELEASE, namespace="before")]}, "removes Prometheus/ok-observability-prometheus in namespace before"),
         ("an Alertmanager of this release in another namespace", {"sets": (), "alertmanagers": [live_object("ok-observability-alertmanager", annotations=RELEASE, namespace="before")]}, "removes Alertmanager/ok-observability-alertmanager in namespace before"),
@@ -341,6 +341,26 @@ def storage_tests() -> None:
         ("a renamed claim template", {**whole, "documents": new_template}, f"stops using volume {PROMETHEUS_VOLUME}"),
         ("a render without a claim template", {**whole, "documents": no_template}, f"stops using volume {PROMETHEUS_VOLUME}"),
     )
+    for index, kind in enumerate(("prometheus", "alertmanager")):
+        name, volume = f"ok-observability-{kind}", f"{kind}-ok-observability-{kind}-db"
+        for key in ("emptyDir", "ephemeral"):
+            # {} is a real choice for the operator, although Python treats it as false.
+            render = changed(lambda *both: both[index]["spec"]["storage"].update({key: {}}))
+            without_claim = {**workload(f"{kind}-{name}", volume)}
+            without_claim["spec"] = {**without_claim["spec"], "volumeClaimTemplates": []}
+            other_set = (ALERTMANAGER_SET, PROMETHEUS_SET)[index]
+            at_risk += (
+                (f"a render of {name} with {key}", {**whole, "documents": render}, f"stops using volume {volume}"),
+                (
+                    f"claims next to a live {name} with {key}",
+                    {**whole, f"{kind}{'es' if index == 0 else 's'}": [live_object(name, storage={key: {}})],
+                     "sets": (without_claim, other_set), "claims": claims},
+                    f"{volume}-{kind}-{name}-0 is not used",
+                ),
+            )
+            guard_storage(documents=changed(lambda *both: both[index]["spec"]["storage"].update({key: None})), claims=claims, **whole)
+    check(True, "storage check ignores emptyDir and ephemeral that are null")
+
     for message, state, expected in at_risk:
         expect_rejected(lambda: guard_storage(**state), expected, f"storage check stops for {message}")
         expect_rejected(

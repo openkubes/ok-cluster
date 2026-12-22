@@ -145,7 +145,7 @@ What happens when you accept the change:
 
 The check needs these read permissions: `get` on `customresourcedefinitions` (cluster-wide), `list` on `prometheuses`
 and `alertmanagers` in all namespaces, and `list` on `persistentvolumeclaims` and `statefulsets` in the monitoring namespace. It stops if one of
-them is missing, and also while a monitoring StatefulSet is still rolling out: wait for the rollout, or accept if it is stuck and this install repairs it. It does not cover reducing the number of Prometheus shards.
+them is missing, and also while a monitoring StatefulSet is still rolling out: wait for the rollout, or accept if it is stuck and this install repairs it. It does not cover reducing the number of shards or replicas, which can delete volumes if the retention policy is `whenScaled: Delete`.
 
 Steps:
 
