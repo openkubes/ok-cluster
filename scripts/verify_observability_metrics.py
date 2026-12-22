@@ -120,6 +120,174 @@ def render_guard(
     )
 
 
+MONITORING_RESOURCES = {
+    "Prometheus": "prometheuses.monitoring.coreos.com",
+    "Alertmanager": "alertmanagers.monitoring.coreos.com",
+}
+
+
+def used_claim_template(storage: dict[str, Any]) -> dict[str, Any] | None:
+    """Return the claim template the operator uses. emptyDir and ephemeral, even {}, win over it."""
+    if storage.get("emptyDir") is not None or storage.get("ephemeral") is not None:
+        return None
+    return storage.get("volumeClaimTemplate")
+
+
+def subpath_mount(spec: dict[str, Any], volume: str) -> bool:
+    """Whether any mount of the volume in a Pod template or custom resource spec uses a subPath."""
+    mounts = list(spec.get("volumeMounts") or [])
+    for field in ("initContainers", "containers"):
+        for container in spec.get(field) or []:
+            mounts.extend(container.get("volumeMounts") or [])
+    return any(
+        mount.get("name") == volume and (mount.get("subPath") or mount.get("subPathExpr"))
+        for mount in mounts
+    )
+
+
+def monitoring_storage(documents: list[Any], namespace: str) -> list[tuple[str, str, str | None]]:
+    """Return the rendered (kind, name, claim template) of each data volume, or refuse a subPath."""
+    found = []
+    for kind in MONITORING_RESOURCES:
+        matches = [
+            document
+            for document in documents
+            if isinstance(document, dict) and document.get("kind") == kind
+        ]
+        if len(matches) != 1:
+            raise VerificationError(f"render has {len(matches)} {kind} objects, expected 1")
+        metadata = matches[0].get("metadata") or {}
+        name = str(metadata.get("name"))
+        if metadata.get("namespace", namespace) != namespace:
+            raise VerificationError(
+                f"rendered {kind}/{name} is not in namespace {namespace}; remove namespaceOverride"
+            )
+        spec = matches[0].get("spec") or {}
+        storage = spec.get("storage") or {}
+        if storage.get("disableMountSubPath") is not True:
+            raise VerificationError(
+                f"rendered {kind}/{name} does not set storage.disableMountSubPath to true"
+            )
+        template = used_claim_template(storage)
+        volume = ((template or {}).get("metadata") or {}).get("name") or f"{kind.lower()}-{name}-db"
+        if subpath_mount(spec, volume):
+            raise VerificationError(
+                f"rendered {kind}/{name} mounts its data volume {volume} with a subPath; "
+                "remove old initContainers from the provider values"
+            )
+        found.append((kind, name, volume if template else None))
+    return found
+
+
+def kubectl_read(arguments: list[str]) -> Any:
+    """Return the JSON answer, or None when it is empty. A failed query is an error."""
+    try:
+        completed = subprocess.run(
+            ["kubectl", "--request-timeout=15s", *arguments, "-o", "json"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise VerificationError(f"kubectl {' '.join(arguments)} timed out") from error
+    if completed.returncode:
+        raise VerificationError(
+            f"kubectl {' '.join(arguments)} failed: {completed.stderr.strip()}"
+        )
+    if not completed.stdout.strip():
+        return None
+    try:
+        return json.loads(completed.stdout)
+    except json.JSONDecodeError as error:
+        raise VerificationError(f"kubectl {' '.join(arguments)} returned invalid JSON") from error
+
+
+def kubectl_items(resource: str, *scope: str) -> dict[tuple[str, str], dict[str, Any]]:
+    """Return all objects of one kind in the scope by namespace and name."""
+    answer = kubectl_read(["get", resource, *scope])
+    items = answer.get("items") if isinstance(answer, dict) else None
+    if not isinstance(items, list):
+        raise VerificationError(f"kubectl returned no list of {resource}")
+    try:
+        return {
+            (item["metadata"]["namespace"], item["metadata"]["name"]): item for item in items
+        }
+    except (KeyError, TypeError) as error:
+        raise VerificationError(f"kubectl returned a malformed list of {resource}") from error
+
+
+def storage_guard(
+    documents: list[Any], release: str, namespace: str, cluster: str, accepted_cluster: str
+) -> None:
+    """Refuse an install that would hide the data of an existing Prometheus or Alertmanager."""
+    rendered = monitoring_storage(documents, namespace)
+    claims = kubectl_items("persistentvolumeclaims", "-n", namespace)
+    workloads = kubectl_items("statefulsets.apps", "-n", namespace)
+    at_risk = []
+    for kind, name, claim_template in rendered:
+        resource = MONITORING_RESOURCES[kind]
+        live = {}
+        if kubectl_read(["get", "customresourcedefinitions", resource, "--ignore-not-found"]):
+            # In all namespaces: an earlier install can have used namespaceOverride.
+            live = kubectl_items(resource, "--all-namespaces")
+        current = live.pop((namespace, name), None)
+        current_claim = None
+        for (other_namespace, other), item in live.items():
+            annotations = item["metadata"].get("annotations") or {}
+            if (
+                annotations.get("meta.helm.sh/release-name") == release
+                and annotations.get("meta.helm.sh/release-namespace") == namespace
+            ):
+                at_risk.append(f"this install removes {kind}/{other} in namespace {other_namespace}")
+        if current is not None:
+            storage = (current.get("spec") or {}).get("storage") or {}
+            current_claim = used_claim_template(storage)
+            if storage.get("disableMountSubPath") is not True:
+                at_risk.append(f"{kind}/{name} mounts its volume with a subPath")
+        # The operator names the StatefulSets and their claims after the custom resource.
+        owned = re.compile(rf"{kind.lower()}-{re.escape(name)}(?:-shard-\d+)?")
+        running = {key: item for (_, key), item in workloads.items() if owned.fullmatch(key)}
+        for key, item in running.items():
+            status = item.get("status") or {}
+            if (
+                status.get("observedGeneration", 0) < item["metadata"].get("generation", 1)
+                or status.get("currentRevision") != status.get("updateRevision")
+            ):
+                at_risk.append(
+                    f"rollout of StatefulSet/{key} is not finished; "
+                    "wait for it, or accept if it is stuck"
+                )
+            spec = item.get("spec") or {}
+            pod = (spec.get("template") or {}).get("spec") or {}
+            for template in spec.get("volumeClaimTemplates") or []:
+                volume = template["metadata"]["name"]
+                if subpath_mount(pod, volume):
+                    at_risk.append(f"StatefulSet/{key} mounts {volume} with a subPath")
+                if volume != claim_template:
+                    at_risk.append(f"this install stops using volume {volume} of StatefulSet/{key}")
+        if running and current_claim is not None:
+            continue
+        claim = re.compile(rf".+-{owned.pattern}-\d+")
+        at_risk.extend(
+            f"PVC {claim_name} is not used by a running {kind}/{name}"
+            for _, claim_name in claims
+            if claim.fullmatch(claim_name)
+        )
+    if not at_risk:
+        print("PASS monitoring storage: whole-volume mounts, no existing data is hidden")
+        return
+    if accepted_cluster != cluster:
+        raise VerificationError(
+            "; ".join(at_risk)
+            + ". After this install, Prometheus can start without its old metrics and Alertmanager "
+            "without its silences and notification log; old files are not moved. "
+            "Read 'Upgrading monitoring storage' in README.md first. To accept the loss, set "
+            f"OBSERVABILITY_ACCEPT_STORAGE_RESET={cluster}"
+        )
+    print(f"ACCEPTED monitoring data reset on {cluster}: " + "; ".join(at_risk))
+
+
 def kubectl_json(arguments: list[str]) -> dict[str, Any]:
     completed = subprocess.run(
         ["kubectl", *arguments],
@@ -311,6 +479,11 @@ def parser() -> argparse.ArgumentParser:
     render.add_argument(
         "--forbidden-secret", default="ok-observability-credentials"
     )
+    storage = subcommands.add_parser("storage-guard")
+    storage.add_argument("--release", required=True)
+    storage.add_argument("--namespace", required=True)
+    storage.add_argument("--cluster", required=True)
+    storage.add_argument("--accepted-cluster", default="")
     live = subcommands.add_parser("live")
     live.add_argument("--namespace", default="ok-observability")
     live.add_argument("--service", default="ok-observability-prometheus")
@@ -335,6 +508,14 @@ def main() -> int:
                 if document is not None
             ]
             render_guard(documents, values, arguments.forbidden_secret)
+        elif arguments.command == "storage-guard":
+            storage_guard(
+                list(yaml.safe_load_all(sys.stdin)),
+                arguments.release,
+                arguments.namespace,
+                arguments.cluster,
+                arguments.accepted_cluster,
+            )
         else:
             live_check(
                 arguments.namespace,

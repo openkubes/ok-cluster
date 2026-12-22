@@ -45,6 +45,9 @@
 #   OK_OBSERVABILITY_CACHE            materialised-tree cache root (default:
 #                                     ${XDG_CACHE_HOME:-$HOME/.cache}/ok-cluster/
 #                                     ok-observability)
+#   OBSERVABILITY_ACCEPT_STORAGE_RESET  cluster name; accepts that Prometheus and
+#                                     Alertmanager start without their old data
+#                                     (README: Upgrading monitoring storage)
 # Forwarded to the gate (unset => the gate's own default):
 #   CONTRACT_TEST_TIMEOUT             per-check async timeout, seconds
 #   CONTRACT_TEST_RECEIVER_CAPTURE_URL  capture endpoint that upgrades the alert
@@ -63,10 +66,12 @@ OBSERVABILITY_MODE="${OK_OBSERVABILITY_MODE:-pinned}"
 OBSERVABILITY_COMPONENTS="${OBSERVABILITY_COMPONENTS:-standard}"
 _materialise_tmp=""
 _cred_dir=""
+_values_dir=""
 
 cleanup() {
   [ -z "$_materialise_tmp" ] || rm -rf -- "$_materialise_tmp"
   [ -z "$_cred_dir" ] || rm -rf -- "$_cred_dir"
+  [ -z "$_values_dir" ] || rm -rf -- "$_values_dir"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -318,6 +323,24 @@ else
   echo "  ⚠️  this run is NOT reproducible conformance evidence; OK_OBSERVABILITY_REF is not applied"
 fi
 
+# Every render and the install use this one private copy, so an edit of the file
+# during a long run cannot bypass the storage check.
+if [ -n "${OBSERVABILITY_HELM_VALUES:-}" ]; then
+  _values_dir="$(mktemp -d)"
+  install -m 0600 -- "$OBSERVABILITY_HELM_VALUES" "$_values_dir/values.yaml"
+  OBSERVABILITY_HELM_VALUES="$_values_dir/values.yaml"
+fi
+
+# Runs before the first write in both modes. Arguments: the Helm values options.
+check_monitoring_storage() {
+  helm template "$RELEASE" "$PROFILE" --namespace "$NAMESPACE" "$@" \
+    | python3 "${_here}/scripts/verify_observability_metrics.py" storage-guard \
+        --release "$RELEASE" \
+        --namespace "$NAMESPACE" \
+        --cluster "$CLUSTER" \
+        --accepted-cluster "${OBSERVABILITY_ACCEPT_STORAGE_RESET:-}"
+}
+
 if [ "$OBSERVABILITY_COMPONENTS" = metrics ]; then
   # Metrics is deliberately not the full ADR-018 contract profile. It creates no
   # credential Secret or Vault resource, and it does not apply dashboards,
@@ -328,14 +351,6 @@ if [ "$OBSERVABILITY_COMPONENTS" = metrics ]; then
     build_metrics_deps "$OK_OBSERVABILITY_PATH"
   fi
 
-  echo "  [1/5] namespace ${NAMESPACE} + PSA privileged labels (node-exporter needs host access)"
-  kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -f -
-  kubectl label namespace "$NAMESPACE" \
-    pod-security.kubernetes.io/enforce=privileged \
-    pod-security.kubernetes.io/warn=privileged \
-    pod-security.kubernetes.io/audit=privileged \
-    --overwrite
-
   # The standalone wrapper's vendored defaults contain a self-consistent local
   # Alertmanager receiver. Do not layer alerting/alertmanager-values.yaml here:
   # its receiver-list override retains the upstream nested `null` route and the
@@ -345,6 +360,16 @@ if [ "$OBSERVABILITY_COMPONENTS" = metrics ]; then
   if [ -n "${OBSERVABILITY_HELM_VALUES:-}" ]; then
     metrics_values+=( -f "$OBSERVABILITY_HELM_VALUES" )
   fi
+  check_monitoring_storage "${metrics_values[@]}"
+
+  echo "  [1/5] namespace ${NAMESPACE} + PSA privileged labels (node-exporter needs host access)"
+  kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -f -
+  kubectl label namespace "$NAMESPACE" \
+    pod-security.kubernetes.io/enforce=privileged \
+    pod-security.kubernetes.io/warn=privileged \
+    pod-security.kubernetes.io/audit=privileged \
+    --overwrite
+
   echo "  [2/5] structural render guard"
   helm template "$RELEASE" "$PROFILE" \
     --namespace "$NAMESPACE" \
@@ -426,6 +451,27 @@ else
     exit 2
   }
 fi
+
+# --- helm dependencies + storage check, before the first write --------------
+# Pinned mode built dependencies before publishing the cache, so repeated runs
+# do not download charts again. Worktree mode retains the immediate-edit workflow
+# and therefore rebuilds dependencies from that mutable checkout each run.
+# The profile is a TWO-level umbrella (profile -> implementations/* -> upstream),
+# and `helm dependency build` resolves only ONE level: building just the profile
+# packages the wrappers with an empty charts/, which renders to NOTHING and would
+# install an empty release. The capability repo owns how its charts are built, so
+# use its `deps` target; fall back to the old single-level build for checkouts
+# that predate it.
+if [ "$OBSERVABILITY_MODE" = pinned ]; then
+  echo "    using dependencies from ${OBSERVABILITY_CACHE_RESULT} SHA-keyed cache"
+else
+  build_observability_deps "$OK_OBSERVABILITY_PATH"
+fi
+helm_values=( -f "$PROFILE/values.yaml" -f "${OK_OBSERVABILITY_PATH}/alerting/alertmanager-values.yaml" )
+if [ -n "${OBSERVABILITY_HELM_VALUES:-}" ]; then
+  helm_values+=( -f "$OBSERVABILITY_HELM_VALUES" )
+fi
+check_monitoring_storage "${helm_values[@]}"
 
 # --- [1/6] namespace + Pod Security Admission labels ----------------------
 echo "  [1/6] namespace ${NAMESPACE} + PSA privileged labels (node-exporter/fluent-bit need host access)"
@@ -512,27 +558,8 @@ OPENSEARCH_PASSWORD="$(kubectl -n "$NAMESPACE" get secret "$SECRET_NAME" -o json
 echo "        ✅ ${SECRET_NAME} materialised by VSO"
 fi
 
-# --- [3/6] helm dependency build + install ---------------------------------
-# Pinned mode built dependencies before publishing the cache, so repeated runs
-# do not download charts again. Worktree mode retains the immediate-edit workflow
-# and therefore rebuilds dependencies from that mutable checkout each run.
-echo "  [3/6] helm dependencies + install"
-# The profile is a TWO-level umbrella (profile -> implementations/* -> upstream),
-# and `helm dependency build` resolves only ONE level: building just the profile
-# packages the wrappers with an empty charts/, which renders to NOTHING and would
-# install an empty release. The capability repo owns how its charts are built, so
-# use its `deps` target; fall back to the old single-level build for checkouts
-# that predate it.
-if [ "$OBSERVABILITY_MODE" = pinned ]; then
-  echo "    using dependencies from ${OBSERVABILITY_CACHE_RESULT} SHA-keyed cache"
-else
-  build_observability_deps "$OK_OBSERVABILITY_PATH"
-fi
-
-helm_values=( -f "$PROFILE/values.yaml" -f "${OK_OBSERVABILITY_PATH}/alerting/alertmanager-values.yaml" )
-if [ -n "${OBSERVABILITY_HELM_VALUES:-}" ]; then
-  helm_values+=( -f "$OBSERVABILITY_HELM_VALUES" )
-fi
+# --- [3/6] helm install ----------------------------------------------------
+echo "  [3/6] helm install"
 
 # Guard: refuse to install a render that does not reference the credentials Secret.
 # An empty/partial render is otherwise a SILENT success — helm happily installs a
