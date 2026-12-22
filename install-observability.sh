@@ -360,6 +360,10 @@ if [ "$OBSERVABILITY_COMPONENTS" = metrics ]; then
   if [ -n "${OBSERVABILITY_HELM_VALUES:-}" ]; then
     metrics_values+=( -f "$OBSERVABILITY_HELM_VALUES" )
   fi
+  if [ "$CLUSTER" = ok-shared ]; then
+    scope="${_here}/observability/ok-shared"
+    metrics_values+=( -f "$scope/prometheus-operator-scope.yaml" --post-renderer "$scope/operator-rbac" )
+  fi
   check_monitoring_storage "${metrics_values[@]}"
 
   echo "  [1/5] namespace ${NAMESPACE} + PSA privileged labels (node-exporter needs host access)"

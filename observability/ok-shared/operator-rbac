@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""Restrict kube-prometheus-stack's operator RBAC, preserving unrelated Helm documents."""
+import sys
+
+import yaml
+from yaml.events import DocumentStartEvent
+
+NS = "ok-observability"
+OPERATOR = "ok-observability-operator"
+USER = f"system:serviceaccount:{NS}:{OPERATOR}"
+GROUPS = {"system:authenticated", "system:serviceaccounts", f"system:serviceaccounts:{NS}"}
+API_GROUP = "rbac.authorization.k8s.io"
+EXPECTED = [
+    {"apiGroups": ["apps"], "resources": ["statefulsets"], "verbs": ["*"]},
+    {"apiGroups": [""], "resources": ["configmaps", "secrets"], "verbs": ["*"]},
+]
+
+
+class Refusal(ValueError):
+    pass
+
+
+class UniqueLoader(yaml.SafeLoader):
+    def construct_mapping(self, node, deep=False):
+        result = super().construct_mapping(node, deep)
+        if len(result) != len(node.value):
+            raise Refusal("duplicate YAML mapping key")
+        return result
+
+
+def identity(doc):
+    kind = doc["kind"]
+    metadata = doc["metadata"]
+    namespace = (metadata.get("namespace") or NS) if kind in {"Role", "RoleBinding"} else ""
+    return kind, namespace, metadata["name"]
+
+
+def rules_of(doc):
+    rules = doc.get("rules")
+    if not isinstance(rules, list) or not all(isinstance(rule, dict) for rule in rules):
+        raise Refusal("malformed RBAC rules")
+    return rules
+
+
+def canonical(rule):
+    return {key: sorted(value) if isinstance(value, list) else value for key, value in rule.items()}
+
+
+def grants_protected(rule):
+    if "nonResourceURLs" in rule and "resources" not in rule:
+        return False
+    groups, resources = rule.get("apiGroups"), rule.get("resources")
+    if not all(isinstance(items, list) and items and all(isinstance(x, str) for x in items)
+               for items in (groups, resources, rule.get("verbs"))):
+        raise Refusal("malformed RBAC resource rule")
+    bases = {resource.split("/", 1)[0] for resource in resources}
+    return (("" in groups or "*" in groups) and bool(bases & {"secrets", "configmaps", "*"})
+            or ("apps" in groups or "*" in groups) and bool(bases & {"statefulsets", "*"}))
+
+
+def selects_operator(subject, binding_namespace):
+    kind, name = subject["kind"], subject["name"]
+    return ((kind == "ServiceAccount" and name == OPERATOR and (subject.get("namespace") or binding_namespace) == NS)
+            or (kind == "User" and name == USER) or (kind == "Group" and name in GROUPS))
+
+
+def namespaced_grants(namespace, suffix, rules):
+    name = f"{OPERATOR}-{suffix}"
+    common = {"apiVersion": f"{API_GROUP}/v1", "metadata": {"name": name, "namespace": namespace}}
+    return [
+        {**common, "kind": "Role", "rules": rules},
+        {**common, "kind": "RoleBinding", "roleRef": {"apiGroup": API_GROUP, "kind": "Role", "name": name},
+         "subjects": [{"kind": "ServiceAccount", "name": OPERATOR, "namespace": NS}]},
+    ]
+
+
+def render(source):
+    documents = list(yaml.load_all(source, Loader=UniqueLoader))
+    if not any(doc is not None for doc in documents):
+        raise Refusal("empty input")
+    # Keep original byte ranges for all documents except the one ClusterRole.
+    starts = [event.start_mark.index for event in yaml.parse(source) if isinstance(event, DocumentStartEvent)]
+    starts[0] = 0
+    chunks = [source[start:end] for start, end in zip(starts, starts[1:] + [len(source)])]
+    rbac = {}
+    for doc in documents:
+        if doc is None:
+            continue
+        if (not isinstance(doc, dict) or not isinstance(doc.get("kind"), str) or doc["kind"].endswith("List")
+                or not isinstance(doc.get("apiVersion"), str) or not isinstance(doc.get("metadata"), dict)):
+            raise Refusal("expected a Kubernetes object per YAML document")
+        if doc["kind"] in {"ClusterRole", "ClusterRoleBinding", "Role", "RoleBinding"}:
+            key = identity(doc)
+            if key in rbac:
+                raise Refusal("duplicate rendered RBAC object")
+            rbac[key] = doc
+
+    target = rbac.get(("ClusterRole", "", OPERATOR))
+    if target is None:
+        raise Refusal("missing operator ClusterRole")
+    if "aggregationRule" in target:
+        raise Refusal("operator ClusterRole uses aggregationRule")
+    original = rules_of(target)
+    removed = []
+    for expected in EXPECTED:
+        matches = [i for i, rule in enumerate(original) if canonical(rule) == expected]
+        if len(matches) != 1:
+            raise Refusal("expected exactly one of each original operator workload/credential rule")
+        removed.extend(matches)
+    kept = [rule for i, rule in enumerate(original) if i not in removed]
+    if any(grants_protected(rule) for rule in kept):
+        raise Refusal("another operator ClusterRole rule grants protected resources")
+
+    added = namespaced_grants(NS, "managed-workloads", EXPECTED) + namespaced_grants("zot", "scrape-credentials", [
+        {"apiGroups": [""], "resources": ["secrets"], "resourceNames": ["zot-server-tls", "zot-machine-identities"], "verbs": ["get"]},
+    ])
+    if any(identity(doc) in rbac for doc in added):
+        raise Refusal("a scoped operator RBAC object already exists in the render")
+
+    for (kind, namespace, _), binding in rbac.items():
+        if kind not in {"RoleBinding", "ClusterRoleBinding"}:
+            continue
+        if not any(selects_operator(subject, namespace) for subject in binding.get("subjects") or []):
+            continue
+        ref = binding["roleRef"]
+        role = rbac.get((ref["kind"], namespace if ref["kind"] == "Role" else "", ref["name"]))
+        if role is target:
+            continue
+        if role is None:
+            raise Refusal("an operator binding refers to an unrendered role")
+        if "aggregationRule" in role or any(grants_protected(rule) for rule in rules_of(role)):
+            raise Refusal("another role bound to the operator grants protected resources or is aggregated")
+
+    index = next(i for i, doc in enumerate(documents) if doc is target)
+    target["rules"] = kept
+    chunks[index] = yaml.safe_dump(target, sort_keys=False, explicit_start=True)
+    output = "".join(chunks)
+    return output + ("" if output.endswith("\n") else "\n") + yaml.safe_dump_all(added, sort_keys=False, explicit_start=True)
+
+
+if __name__ == "__main__":
+    try:
+        result = render(sys.stdin.buffer.read().decode("utf-8"))
+    except Refusal as error:
+        sys.exit(f"operator-rbac: {error}")
+    except (yaml.YAMLError, UnicodeError, KeyError, TypeError, AttributeError, ValueError):
+        sys.exit("operator-rbac: malformed Helm or RBAC input")
+    sys.stdout.buffer.write(result.encode("utf-8"))

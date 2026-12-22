@@ -175,6 +175,16 @@ Steps:
 The certificate alerts need the cert-manager ServiceMonitor from the `openkubes` repository
 (`platform/networking/cert-manager/servicemonitor.yaml`). Without it, clusters that run cert-manager report `CertManagerMetricsAbsent`.
 
+### Rotating zot scrape credentials on ok-shared
+
+The metrics install limits the Prometheus Operator's workload and credential access to `ok-observability`, plus read access to two named zot Secrets. It no longer watches those zot Secrets for changes. After rotating the zot password, serving certificate or CA, refresh the ServiceMonitor on the approved ok-shared context:
+
+```bash
+kubectl -n zot annotate servicemonitor zot openkubes.io/credentials-refreshed="$(date -u +%FT%TZ)" --overwrite
+```
+
+Require a fresh `zot_*` sample within five minutes; a previously stored sample is not proof of a successful rotation.
+
 ## Documentation and resources
 
 - [OpenKubes website](https://openkubes.org/)
