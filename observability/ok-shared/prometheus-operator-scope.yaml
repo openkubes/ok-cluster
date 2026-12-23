@@ -1,0 +1,6 @@
+kube-prometheus-stack:
+  prometheusOperator:
+    prometheusInstanceNamespaces: [ok-observability]
+    alertmanagerInstanceNamespaces: [ok-observability]
+    alertmanagerConfigNamespaces: [ok-observability]
+    thanosRulerInstanceNamespaces: [ok-observability]

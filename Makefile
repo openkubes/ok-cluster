@@ -438,6 +438,10 @@ ok138-observability-metrics-test: ## Offline-test metrics-only render and live-v
 	@PYTHONDONTWRITEBYTECODE=1 \
 		python3 $(SCRIPT_DIR)/tests/ok138_observability_metrics_test.py
 
+.PHONY: ok210-operator-scope-test
+ok210-operator-scope-test: ## Offline-test ok-shared Prometheus Operator RBAC and installer wiring
+	@PYTHONDONTWRITEBYTECODE=1 python3 $(SCRIPT_DIR)/tests/ok210_operator_scope_test.py
+
 ok138-registry-trust-test: ## Offline-test opt-in Talos registry trust and secret guards
 	@PYTHONDONTWRITEBYTECODE=1 python3 $(SCRIPT_DIR)/tests/ok138_registry_trust_test.py
 
