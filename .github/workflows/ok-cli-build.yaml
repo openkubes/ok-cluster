@@ -146,7 +146,7 @@ jobs:
       - name: Set up the pinned Go toolchain (no cache)
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: "1.24.13"
+          go-version: "1.26.12"
           check-latest: false
           cache: false
 

@@ -151,7 +151,7 @@ class WorkflowPolicyTest(unittest.TestCase):
                          {("macos-15", "darwin-arm64"), ("macos-15-intel", "darwin-amd64"), ("ubuntu-24.04", "linux-amd64"),
                           ("ubuntu-24.04-arm", "linux-arm64")})
         go = next(s for s in build["steps"] if s.get("uses", "").startswith("actions/setup-go@"))
-        self.assertEqual((go["with"]["go-version"], go["with"]["cache"]), ("1.24.13", False))
+        self.assertEqual((go["with"]["go-version"], go["with"]["cache"]), ("1.26.12", False))
         accept = step("build", "Source, tests")["run"]
         self.assertIn("make ok-rc-acceptance", accept)
         self.assertIn("make ok-release-acceptance", accept)
