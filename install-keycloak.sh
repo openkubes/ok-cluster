@@ -143,10 +143,15 @@ if [ "$CLUSTER" = ok-shared ]; then
     echo '❌ refusing ok-shared: the resolved openkubes revision predates the scoped CNPG installer' >&2
     exit 2
   }
-  [ -n "${CNPG_SCOPE_UID:-}" ] || {
+  if [[ ! ${CNPG_SCOPE_UID:-} =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then
     echo '❌ refusing ok-shared: CNPG_SCOPE_UID must be the recorded kube-system UID' >&2
     exit 2
-  }
+  fi
+  if ! live_uid=$(kubectl --kubeconfig "$KUBECONFIG_PATH" --request-timeout=15s get namespace kube-system -o jsonpath='{.metadata.uid}') ||
+     [[ $live_uid != "$CNPG_SCOPE_UID" ]]; then
+    echo '❌ refusing ok-shared: workload kube-system UID does not match CNPG_SCOPE_UID' >&2
+    exit 2
+  fi
 fi
 
 # --- vendor inputs and the callback into this repo ----------------------------
