@@ -441,6 +441,7 @@ ok138-observability-metrics-test: ## Offline-test metrics-only render and live-v
 .PHONY: ok210-traefik-scope-test
 ok210-traefik-scope-test: ## Offline-test the ok-shared Traefik role split and installer preflight
 	@PYTHONDONTWRITEBYTECODE=1 python3 "$(SCRIPT_DIR)/tests/ok210_traefik_scope_test.py"
+	@PYTHONDONTWRITEBYTECODE=1 python3 "$(SCRIPT_DIR)/tests/ok210_keycloak_scope_test.py"
 
 .PHONY: ok210-operator-scope-test
 ok210-operator-scope-test: ## Offline-test ok-shared Prometheus Operator RBAC and installer wiring
@@ -879,6 +880,7 @@ install-keycloak: require-cluster kubeconfig ## Install central Keycloak from a 
 	 OK_KEYCLOAK_REF=$(OK_KEYCLOAK_REF) \
 	 OK_KEYCLOAK_MODE=$(OK_KEYCLOAK_MODE) \
 	 KEYCLOAK_NAMESPACE=$(KEYCLOAK_NAMESPACE) \
+	 CNPG_SCOPE_UID="$(CNPG_SCOPE_UID)" \
 	 bash $(SCRIPT_DIR)/install-keycloak.sh
 
 install-observability: require-cluster kubeconfig ## Install ok-observability-standard profile + run the gated Contract Test (OK-79). Vars: OBSERVABILITY_SECRET_SOURCE=file|vault, OK_OBSERVABILITY_PATH, OK_OBSERVABILITY_REF, OBSERVABILITY_VALUES, CONTRACT_TEST_TIMEOUT, CONTRACT_TEST_RECEIVER_CAPTURE_URL

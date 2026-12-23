@@ -3,7 +3,8 @@
 Only `make install-ingress CLUSTER=ok-shared` uses the digest-pinned Traefik
 41.0.2 chart and these values. The installer requires `ingress`, `keycloak`,
 `openkubes-console`, and `zot` to exist and refuses foreign or terminating
-same-name RBAC objects before it writes. It also manages the host ingress proxy;
+same-name RBAC objects before it writes. It also refuses if an `ok-ingress`
+Ingress or a Traefik custom resource is outside the proposed watch list. It also manages the host ingress proxy;
 use the scoped Helm release alone for a rehearsal that must not change that proxy.
 
 Both Kubernetes providers watch only the four namespaces. Traefik still reads

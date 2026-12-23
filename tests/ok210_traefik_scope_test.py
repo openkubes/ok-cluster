@@ -27,7 +27,23 @@ with open(os.environ['CALLS'], 'a') as file:
     print(json.dumps([cmd, *args]), file=file)
 case = os.environ['CASE']
 if cmd == 'kubectl':
+    if 'api-resources' in args:
+        if case == 'discovery-error': sys.exit(1)
+        print('ingressroutetcps.traefik.io' if case != 'invalid-discovery' else 'unexpected')
+        sys.exit(0)
     i = args.index('get')
+    if '-A' in args:
+        resource = args[i+1]
+        row = {'metadata': {'namespace': 'outside', 'annotations': {}}, 'spec': {}}
+        entries = []
+        if resource == 'ingresses.networking.k8s.io':
+            if case == 'outside-class': row['spec']['ingressClassName'] = 'ok-ingress'
+            if case in {'outside-annotation', 'other-class'}: row['metadata']['annotations']['kubernetes.io/ingress.class'] = 'ok-ingress'
+            if case == 'other-class': row['spec']['ingressClassName'] = 'other'
+            if case in {'outside-class', 'outside-annotation', 'other-class'}: entries.append(row)
+        if resource == 'ingressroutetcps.traefik.io' and case == 'outside-crd': entries.append(row)
+        print(json.dumps({'items': None if case == 'malformed-inventory' else entries}))
+        sys.exit(0)
     kind, name = args[i+1:i+3]
     if kind == 'namespace':
         if name == 'zot' and case in {'absent', 'null', 'wrong-type', 'terminating', 'extra-doc'}:
@@ -114,6 +130,11 @@ class Scope(unittest.TestCase):
         for provider in ('kubernetescrd', 'kubernetesingress'):
             self.assertIn(f'--providers.{provider}.namespaces=ingress,keycloak,openkubes-console,zot', args)
         self.assertFalse(any('disableclusterscoperesources' in arg.lower() for arg in args))
+        self.assertIn('--providers.kubernetescrd.allowCrossNamespace=true', args)
+        self.assertIn('--providers.kubernetesingress.ingressclass=ok-ingress', [arg.lower() for arg in args])
+        ingress_class = rendered['IngressClass', None, 'ok-ingress']
+        self.assertEqual(ingress_class['spec']['controller'], 'traefik.io/ingress-controller')
+        self.assertEqual(ingress_class['metadata']['annotations']['ingressclass.kubernetes.io/is-default-class'], 'false')
         self.assertEqual(deployment['template']['spec']['serviceAccountName'], SUBJECT['name'])
         service = rendered['Service', 'ingress', 'traefik']['spec']
         self.assertEqual(service['type'], 'NodePort')
@@ -134,19 +155,23 @@ class Scope(unittest.TestCase):
             self.assertEqual(proc.returncode == 0, succeeds, proc.stderr)
             calls = [json.loads(line) for line in log.read_text().splitlines()]
             self.assertEqual(sum(c[0] == 'helm' for c in calls), int(succeeds), calls)
-            self.assertTrue(all(c[0] != 'kubectl' or 'get' in c for c in calls), calls)
+            self.assertTrue(all(c[0] != 'kubectl' or 'get' in c or 'api-resources' in c for c in calls), calls)
             return calls
 
     def test_refusals_before_helm(self):
         for case in ('absent', 'null', 'wrong-type', 'terminating', 'extra-doc', 'lookup-error',
                      'foreign', 'stale', 'conflicting', 'owner-ref', 'wrong-owner-kind', 'wrong-owner-ns',
-                     'wrong-owner-name', 'wrong-manager', 'download-error', 'digest-mismatch'):
+                     'wrong-owner-name', 'wrong-manager', 'download-error', 'digest-mismatch', 'discovery-error',
+                     'invalid-discovery', 'outside-class', 'outside-annotation', 'outside-crd', 'malformed-inventory'):
             with self.subTest(case=case):
                 self.invoke(case, False)
 
+    def test_explicit_other_class_takes_precedence_over_annotation(self):
+        self.invoke('other-class')
+
     def test_preflight_all_objects(self):
         calls = self.invoke('owned')
-        lookups = [tuple(c[c.index('get')+1:c.index('get')+3]) for c in calls if c[0] == 'kubectl']
+        lookups = [tuple(c[c.index('get')+1:c.index('get')+3]) for c in calls if c[0] == 'kubectl' and 'get' in c]
         self.assertEqual([x for x in lookups if x[0] == 'namespace'], [('namespace', n) for n in sorted(NAMESPACES)])
         for kind in ('clusterrole', 'clusterrolebinding'):
             for name in (SCOPE_NAME, 'traefik-ingress'):
@@ -165,9 +190,24 @@ class Scope(unittest.TestCase):
         legacy = legacy.split('\nendif\n', 1)[0]
         self.assertIn('networking/ok-shared/install-traefik.sh', scoped)
         self.assertNotIn('helm repo', scoped)
-        self.assertIn('helm upgrade --install traefik traefik/traefik', legacy)
-        self.assertIn('--set service.type=NodePort', legacy)
-        self.assertNotIn('traefik-scope', legacy)
+        expected = r'''
+@helm repo add traefik https://traefik.github.io/charts 2>/dev/null || true
+@helm repo update traefik 2>/dev/null
+helm upgrade --install traefik traefik/traefik \
+--kubeconfig $(GUEST_KUBECONFIG) \
+--namespace ingress \
+--create-namespace \
+--set deployment.replicas=1 \
+--set service.type=NodePort \
+--set ports.web.nodePort=30080 \
+--set ports.websecure.nodePort=30443 \
+--set ingressClass.enabled=true \
+--set ingressClass.name=ok-ingress \
+--set ingressClass.isDefaultClass=false \
+--set providers.kubernetesIngress.ingressClass=ok-ingress \
+--set providers.kubernetesCRD.allowCrossNamespace=true
+'''
+        self.assertEqual([line.strip() for line in legacy.strip().splitlines()], expected.strip().splitlines())
 
 
 if __name__ == '__main__':

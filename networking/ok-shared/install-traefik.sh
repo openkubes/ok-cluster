@@ -21,6 +21,28 @@ for ns in "${namespaces[@]}"; do
         fail "Required namespace is not active: $ns"
 done
 
+# Review existing route consumers before narrowing the two providers' watches.
+allowed_json=$(printf '%s\n' "${namespaces[@]}" | jq -Rsc 'split("\n")[:-1]')
+check_consumers() {
+    local resource=$1
+    k get "$resource" -A -o json | jq -se --arg resource "$resource" --argjson allowed "$allowed_json" '
+      length == 1 and (.[0].items | type == "array" and all(.[];
+        (.metadata.namespace | type == "string" and length > 0) and
+        (if $resource == "ingresses.networking.k8s.io" then
+           (.spec.ingressClassName // "") as $class |
+           $class != "ok-ingress" and ($class != "" or .metadata.annotations["kubernetes.io/ingress.class"] != "ok-ingress")
+         else false end or (.metadata.namespace as $ns | $allowed | index($ns) != null))))' >/dev/null ||
+        fail "Cannot narrow Traefik: unapproved namespace or unreadable inventory for $resource"
+}
+check_consumers ingresses.networking.k8s.io
+crd_resources=$(k api-resources --api-group=traefik.io --namespaced --verbs=list -o name) ||
+    fail 'Cannot discover namespaced traefik.io resources'
+while IFS= read -r resource; do
+    [[ -n $resource ]] || continue
+    [[ $resource =~ ^[a-z][a-z0-9]*\.traefik\.io$ ]] || fail 'Unexpected traefik.io discovery output'
+    check_consumers "$resource"
+done <<< "$crd_resources"
+
 check_owner() {
     local kind=$1 name=$2 output object_ns=${3:-}
     local -a opts=()
