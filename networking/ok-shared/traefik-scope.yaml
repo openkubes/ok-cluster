@@ -1,0 +1,67 @@
+rbac:
+  enabled: false
+  namespaced: false
+providers:
+  kubernetesCRD:
+    namespaces: [ingress, keycloak, openkubes-console, zot]
+  kubernetesIngress:
+    namespaces: [ingress, keycloak, openkubes-console, zot]
+
+extraObjects:
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRole
+    metadata: {name: traefik-ingress-scope}
+    rules:
+      - {apiGroups: [""], resources: [nodes], verbs: [get, list, watch]}
+      - {apiGroups: [""], resources: [namespaces], verbs: [list, watch]}
+      - {apiGroups: [extensions, networking.k8s.io], resources: [ingressclasses], verbs: [get, list, watch]}
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRoleBinding
+    metadata: {name: traefik-ingress-scope}
+    roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: traefik-ingress-scope}
+    subjects: &traefikSubjects
+      - {kind: ServiceAccount, name: traefik, namespace: ingress}
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: Role
+    metadata: {name: traefik-ingress-scope, namespace: ingress}
+    rules: &namespacedRules
+      - {apiGroups: [""], resources: [configmaps, services, secrets], verbs: [get, list, watch]}
+      - {apiGroups: [discovery.k8s.io], resources: [endpointslices], verbs: [list, watch]}
+      - {apiGroups: [""], resources: [pods], verbs: [get]}
+      - {apiGroups: [extensions, networking.k8s.io], resources: [ingresses], verbs: [get, list, watch]}
+      - {apiGroups: [extensions, networking.k8s.io], resources: [ingresses/status], verbs: [update]}
+      - apiGroups: [traefik.io]
+        resources: [ingressroutes, ingressroutetcps, ingressrouteudps, middlewares, middlewaretcps, serverstransports, serverstransporttcps, tlsoptions, tlsstores, traefikservices]
+        verbs: [get, list, watch]
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: RoleBinding
+    metadata: {name: traefik-ingress-scope, namespace: ingress}
+    roleRef: &namespacedRole {apiGroup: rbac.authorization.k8s.io, kind: Role, name: traefik-ingress-scope}
+    subjects: *traefikSubjects
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: Role
+    metadata: {name: traefik-ingress-scope, namespace: keycloak}
+    rules: *namespacedRules
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: RoleBinding
+    metadata: {name: traefik-ingress-scope, namespace: keycloak}
+    roleRef: *namespacedRole
+    subjects: *traefikSubjects
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: Role
+    metadata: {name: traefik-ingress-scope, namespace: openkubes-console}
+    rules: *namespacedRules
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: RoleBinding
+    metadata: {name: traefik-ingress-scope, namespace: openkubes-console}
+    roleRef: *namespacedRole
+    subjects: *traefikSubjects
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: Role
+    metadata: {name: traefik-ingress-scope, namespace: zot}
+    rules: *namespacedRules
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: RoleBinding
+    metadata: {name: traefik-ingress-scope, namespace: zot}
+    roleRef: *namespacedRole
+    subjects: *traefikSubjects

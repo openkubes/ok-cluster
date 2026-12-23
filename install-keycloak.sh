@@ -29,6 +29,7 @@
 #                      non-reproducible and must be opted into
 #   OK_KEYCLOAK_CACHE  cache root override
 #   KEYCLOAK_NAMESPACE default: keycloak
+#   CNPG_SCOPE_UID     required on ok-shared: independently recorded kube-system UID
 #   CHART_DIR / CNPG_MANIFEST / OK_CLUSTER_PATH  vendor + callback overrides
 set -Eeuo pipefail
 trap 'exit 130' INT
@@ -136,6 +137,23 @@ else
   CAPABILITY_DIR="${KEYCLOAK_SOURCE_PATH}/${CAPABILITY_SUBDIR}"
 fi
 
+# Check the resolved tree, not the source checkout in pinned mode.
+if [ "$CLUSTER" = ok-shared ]; then
+  [ -f "${CAPABILITY_DIR}/../../database/cnpg/ok-shared-scope/apply.sh" ] || {
+    echo '❌ refusing ok-shared: the resolved openkubes revision predates the scoped CNPG installer' >&2
+    exit 2
+  }
+  if [[ ! ${CNPG_SCOPE_UID:-} =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then
+    echo '❌ refusing ok-shared: CNPG_SCOPE_UID must be the recorded kube-system UID' >&2
+    exit 2
+  fi
+  if ! live_uid=$(kubectl --kubeconfig "$KUBECONFIG_PATH" --request-timeout=15s get namespace kube-system -o jsonpath='{.metadata.uid}') ||
+     [[ $live_uid != "$CNPG_SCOPE_UID" ]]; then
+    echo '❌ refusing ok-shared: workload kube-system UID does not match CNPG_SCOPE_UID' >&2
+    exit 2
+  fi
+fi
+
 # --- vendor inputs and the callback into this repo ----------------------------
 # The capability resolves these from $(CURDIR)/../../../.. by default, which points
 # inside the cache root once we run from a materialised tree. The pinned Keycloak
@@ -159,6 +177,9 @@ MAKE_ARGS=(
   CNPG_MANIFEST="$CNPG_MANIFEST"
   OK_CLUSTER="$OK_CLUSTER_PATH"
 )
+if [ "$CLUSTER" = ok-shared ]; then
+  MAKE_ARGS+=(CNPG_SCOPE_UID="$CNPG_SCOPE_UID")
+fi
 
 # --- precheck: the privileged management-plane config must already exist ------
 # vault-config applies to ok-mgmt and is never ours to run. Check it read-only and
