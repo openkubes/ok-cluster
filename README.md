@@ -175,15 +175,96 @@ Steps:
 The certificate alerts need the cert-manager ServiceMonitor from the `openkubes` repository
 (`platform/networking/cert-manager/servicemonitor.yaml`). Without it, clusters that run cert-manager report `CertManagerMetricsAbsent`.
 
-### Rotating zot scrape credentials on ok-shared
+### Scoped Prometheus Operator access on ok-shared
 
-The metrics install limits the Prometheus Operator's workload and credential access to `ok-observability`, plus read access to two named zot Secrets. It no longer watches those zot Secrets for changes. After rotating the zot password, serving certificate or CA, refresh the ServiceMonitor on the approved ok-shared context:
+The installer applies this scope only to the metrics component with `CLUSTER=ok-shared`.
+It limits the operator's Secret, ConfigMap and StatefulSet access to `ok-observability`,
+plus `get` on the `zot-server-tls` and `zot-machine-identities` Secrets in `zot`.
+A standard install or a plain Helm upgrade restores broad access.
+
+Before the first scoped install, set `provider_values` to the complete current
+provider values file and `chart` to `implementations/prometheus` at the
+`ok-observability` revision in `ok-observability.ref`. Leave the operator's
+`namespaces` and `denyNamespaces` unset, and record the deployed Helm revision for
+rollback. Render the scoped release from the repository root:
 
 ```bash
-kubectl -n zot annotate servicemonitor zot openkubes.io/credentials-refreshed="$(date -u +%FT%TZ)" --overwrite
+helm template ok-observability-standard "$chart" -n ok-observability --is-upgrade --no-hooks \
+  -f "$chart/values.yaml" -f "$provider_values" \
+  -f observability/ok-shared/prometheus-operator-scope.yaml \
+  --post-renderer observability/ok-shared/operator-rbac
 ```
 
-Require a fresh `zot_*` sample within five minutes; a previously stored sample is not proof of a successful rotation.
+Compare it with `helm get manifest ok-observability-standard -n ok-observability` on the
+approved ok-shared context. Remove the Secret documents from both outputs first. This
+compares stored Helm manifests, not live resources or hooks; check those separately.
+
+Stop if the render changes anything beyond the four operator scope arguments and the
+expected operator RBAC, or if live resources differ from the recorded release. Install
+only after these checks pass and the rollout is approved:
+
+```bash
+make install-observability-metrics CLUSTER=ok-shared OBSERVABILITY_HELM_VALUES="$provider_values"
+```
+
+ServiceMonitors, PodMonitors, Probes and ScrapeConfigs outside `ok-observability`
+cannot use a local Secret or ConfigMap that they reference, except the two zot Secrets
+above. The operator ignores Prometheus, Alertmanager, ThanosRuler and
+AlertmanagerConfig resources in other namespaces.
+
+#### Rotate zot scrape credentials
+
+Annotate the ServiceMonitor only after the zot Secrets are updated **and** zot
+serves the new credentials. Zot reads `htpasswd` at startup, so wait for zot to
+restart and serve the new credentials. The operator does not watch those Secrets.
+Do not print or copy Secret values.
+
+Run this in Bash with `kubectl` and `jq`. Enter the approved ok-shared Kubernetes
+context when prompted. The check waits up to five minutes for a successful zot
+scrape whose sample timestamp is after the cutover. An older sample can still
+appear in an instant query.
+
+```bash
+(
+  set -Eeuo pipefail
+  read -r -p 'Approved ok-shared Kubernetes context: ' context
+  [[ -n "$context" ]]
+  kube=(kubectl --context "$context")
+  proxy='/api/v1/namespaces/ok-observability/services/http:ok-observability-prometheus:http-web/proxy/api/v1/query'
+  target='up{job="zot",namespace="zot",service="zot",endpoint="zot"}'
+
+  cutoff=$("${kube[@]}" --request-timeout=15s get --raw "${proxy}?query=time%28%29" |
+    jq -ser 'select(length == 1) | .[0] | select(.status == "success" and .data.resultType == "scalar")
+      | .data.result[1] | select(test("^[0-9]+([.][0-9]+)?$"))')
+  "${kube[@]}" --request-timeout=15s -n zot annotate servicemonitor zot \
+    "openkubes.io/credentials-refreshed=$cutoff" --overwrite
+
+  deadline=$((SECONDS + 300))
+  query=$(jq -rn --arg q "(timestamp($target) > $cutoff) and ($target == 1)" '$q | @uri')
+  while :; do
+    remaining=$((deadline - SECONDS))
+    (( remaining > 0 )) || break
+    request_timeout=$((remaining < 10 ? remaining : 10))
+    if "${kube[@]}" --request-timeout="${request_timeout}s" get --raw "${proxy}?query=$query" |
+      jq -se 'length == 1 and (.[0] | .status == "success" and .data.resultType == "vector"
+        and (.data.result | type == "array" and length > 0))' >/dev/null; then
+      echo 'Fresh successful zot scrape found.'
+      exit 0
+    fi
+    remaining=$((deadline - SECONDS))
+    if (( remaining <= 0 )); then
+      break
+    fi
+    sleep "$((remaining < 5 ? remaining : 5))"
+  done
+
+  echo 'No fresh successful zot scrape within five minutes.' >&2
+  exit 1
+)
+```
+
+If the sample stays old or the scrape fails, check the credentials, the CA,
+and the Prometheus Operator logs. Do not widen RBAC.
 
 ## Documentation and resources
 
