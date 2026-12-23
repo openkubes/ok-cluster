@@ -438,6 +438,10 @@ ok138-observability-metrics-test: ## Offline-test metrics-only render and live-v
 	@PYTHONDONTWRITEBYTECODE=1 \
 		python3 $(SCRIPT_DIR)/tests/ok138_observability_metrics_test.py
 
+.PHONY: ok210-traefik-scope-test
+ok210-traefik-scope-test: ## Offline-test the ok-shared Traefik role split and installer preflight
+	@PYTHONDONTWRITEBYTECODE=1 python3 "$(SCRIPT_DIR)/tests/ok210_traefik_scope_test.py"
+
 .PHONY: ok210-operator-scope-test
 ok210-operator-scope-test: ## Offline-test ok-shared Prometheus Operator RBAC and installer wiring
 	@PYTHONDONTWRITEBYTECODE=1 python3 $(SCRIPT_DIR)/tests/ok210_operator_scope_test.py
@@ -799,6 +803,9 @@ install-storage: require-cluster kubeconfig ## Install local-path StorageClass (
 
 install-ingress: require-cluster kubeconfig ## ingress controller (Traefik) + IngressClass ok-ingress + allowCrossNamespace + host-cluster LB proxy
 	@echo "Installing Traefik ingress controller on $(CLUSTER)..."
+ifeq ($(CLUSTER),ok-shared)
+	@bash "$(SCRIPT_DIR)/networking/ok-shared/install-traefik.sh" "$(GUEST_KUBECONFIG)"
+else
 	@helm repo add traefik https://traefik.github.io/charts 2>/dev/null || true
 	@helm repo update traefik 2>/dev/null
 	helm upgrade --install traefik traefik/traefik \
@@ -814,6 +821,7 @@ install-ingress: require-cluster kubeconfig ## ingress controller (Traefik) + In
 		--set ingressClass.isDefaultClass=false \
 		--set providers.kubernetesIngress.ingressClass=ok-ingress \
 		--set providers.kubernetesCRD.allowCrossNamespace=true
+endif
 	@echo "  Traefik deployed as NodePort (30080/30443) in $(CLUSTER)"
 	@echo "  Creating host-cluster LoadBalancer proxy service on RKE2 (MetalLB)..."
 	@printf 'apiVersion: v1\nkind: Service\nmetadata:\n  name: %s-ingress\n  namespace: %s\n  labels:\n    ok-cluster/ingress-proxy: "true"\n    ok-cluster/cluster: %s\nspec:\n  type: LoadBalancer\n  ports:\n    - name: http\n      port: 80\n      targetPort: 30080\n    - name: https\n      port: 443\n      targetPort: 30443\n  selector:\n    cluster.x-k8s.io/cluster-name: %s\n    cluster.x-k8s.io/role: worker\n' \
