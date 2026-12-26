@@ -35,9 +35,6 @@ jobs:
       - name: Install Ubuntu host-check dependencies
         if: runner.os == 'Linux'
         run: |
-          # The hosted Ubuntu image permits writes to /home. The signed
-          # verifier rejects writable ancestors of the installed CLI.
-          sudo chmod go-w /home
           sudo apt-get -qq update
           sudo apt-get install -y --no-install-recommends ruby
 
@@ -59,14 +56,27 @@ jobs:
           gh attestation verify "$archive" --repo openkubes/ok-cluster \
             --signer-workflow openkubes/ok-cluster/.github/workflows/ok-cli-build.yaml \
             --source-digest 595c21d44c33ab36cc65107601cd12471ef3fae6
-          # The signed runtime independently finds its verifier in standard CLI locations.
-          sh install-ok.sh --archive "$archive" --sha256 "$CLI_SHA256" --link
-          XDG_DATA_HOME=$(mktemp -d /tmp/ok-quickstart-data.XXXXXXXX)
+          # The Ubuntu image's /home fails the signed verifier's ownership
+          # checks. Install under a private directory and use a standard link.
+          if [ "$RUNNER_OS" = Linux ]; then
+            staging=$(mktemp -d /tmp/ok-quickstart-cli.XXXXXXXX)
+            sh install-ok.sh --archive "$archive" --sha256 "$CLI_SHA256" \
+              --prefix "$staging/bundle" --bin-dir "$staging/bin" --link
+            cli=/usr/local/bin/ok
+            test ! -e "$cli" && test ! -L "$cli"
+            sudo ln -s "$(readlink -f "$staging/bin/ok")" "$cli"
+          else
+            sh install-ok.sh --archive "$archive" --sha256 "$CLI_SHA256" --link
+            cli="$HOME/.local/bin/ok"
+          fi
+          cache=$(mktemp -d /tmp/ok-quickstart-data.XXXXXXXX)
+          # Keep the canonical path on macOS, where /tmp is a symlink.
+          XDG_DATA_HOME=$(cd "$cache" && pwd -P)
           export XDG_DATA_HOME
           release=sha256:7c61b91f2cd18d948f05ae6fd6701512c7fcb60ba724bd6b2e876dc3a41a86e9
-          "$HOME/.local/bin/ok" installer pull "ghcr.io/openkubes/ok-installer@$release" --version v1.2.0
-          "$HOME/.local/bin/ok" installer verify "$release"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$cli" installer pull "ghcr.io/openkubes/ok-installer@$release" --version v1.2.0
+          "$cli" installer verify "$release"
+          dirname "$cli" >> "$GITHUB_PATH"
           echo "XDG_DATA_HOME=$XDG_DATA_HOME" >> "$GITHUB_ENV"
 
       - name: Test approved Quickstart and native generation with fixtures
