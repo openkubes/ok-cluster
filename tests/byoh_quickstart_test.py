@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""Test the released BYOH example on Linux or macOS with synthetic hosts."""
+
+import importlib.util
+import json
+import os
+from pathlib import Path
+import pty
+import shutil
+import signal
+import stat
+import subprocess
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+EXAMPLE = ROOT / "examples/byoh-quickstart"
+FIXTURE_SSH = ROOT / "tests/fixtures/byoh-quickstart/ssh.py"
+SIGNED = os.environ.get("OK_QUICKSTART_TEST_SIGNED") == "1"
+
+
+class QuickstartTest(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory(prefix="byoh-quickstart-test-")
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name).resolve()
+        self.workspace = self.root / "workspace"
+        shutil.copytree(EXAMPLE, self.workspace, ignore=shutil.ignore_patterns("hosts.yaml", "installation.json", "out", "*.kubeconfig"))
+        self.state = self.root / "state"
+        self.state.mkdir()
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        executable = self.bin / "ssh"
+        shutil.copyfile(FIXTURE_SSH, executable)
+        executable.chmod(0o700)
+        key, fingerprint = self.key("operator")
+        (self.state / "operator.pub").write_text(key + "\n")
+        (self.state / "operator.fingerprint").write_text(fingerprint)
+        agent = self.bin / "ssh-add"
+        agent.write_text('#!/bin/sh\ncat "$BYOH_FIXTURE_STATE/operator.pub"\n')
+        agent.chmod(0o700)
+        self.hosts = []
+        for number, name in enumerate(("fixture-mgmt", "fixture-cp", "fixture-worker"), start=1):
+            key, fingerprint = self.key(name)
+            self.hosts.append(dict(name=name, address=f"192.0.2.{number}", key=key.split()[1], fingerprint=fingerprint))
+        self.config()
+        (self.workspace / "installation.json").write_text("existing unmodified installation\n")
+        self.env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", BYOH_FIXTURE_STATE=str(self.state))
+        self.env.pop("PLAN", None)
+        self.env.pop("CONFIG", None)
+        self.env.pop("MAKEFLAGS", None)
+
+    def key(self, name):
+        key = self.state / name
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key], check=True, timeout=5)
+        public_key = key.with_suffix(".pub")
+        fp = subprocess.check_output(["ssh-keygen", "-E", "sha256", "-lf", public_key], text=True, timeout=5).split()[1]
+        return " ".join(public_key.read_text().split()[:2]), fp
+
+    def config(self, split=False):
+        text = "format: ok-byoh-quickstart/v1\ncluster: fixture-byoh\nssh_user: ubuntu\n"
+        for number, (role, host) in enumerate(zip(("management", "control_plane", "worker"), self.hosts), start=1):
+            address = host["address"]
+            text += f"{role}:\n  guest_ip: {address}\n"
+            endpoint = f"198.51.100.{number}" if split else address
+            host.update(endpoint=endpoint, runtime_endpoint=endpoint if role == "management" else address)
+            if split:
+                text += f"  ssh_endpoint: {endpoint}\n"
+        path = self.workspace / "hosts.yaml"
+        path.write_text(text)
+        path.chmod(0o600)
+        (self.state / "hosts.json").write_text(json.dumps(self.hosts))
+
+    def inaccessible_cli(self):
+        # Record if any of the host-only targets accidentally invokes OK CLI.
+        stub = self.bin / "ok"
+        stub.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$BYOH_FIXTURE_STATE/ok-calls"\nexit 83\n')
+        stub.chmod(0o700)
+        self.env["XDG_DATA_HOME"] = str(self.root / "empty-cache")
+
+    def make(self, *args, answers=(), scenario="", succeeds=True):
+        master, slave = pty.openpty() if answers else (None, subprocess.DEVNULL)
+        try:
+            with subprocess.Popen(["make", *args], cwd=self.workspace, stdin=slave, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, text=True, start_new_session=True,
+                                  env=dict(self.env, BYOH_FIXTURE_SCENARIO=scenario)) as child:
+                if answers:
+                    os.write(master, ("\n".join(answers) + "\n").encode())
+                try:
+                    output, _ = child.communicate(timeout=50)
+                except subprocess.TimeoutExpired:
+                    os.killpg(child.pid, signal.SIGKILL)
+                    child.communicate()
+                    raise
+                self.assertEqual(child.returncode == 0, succeeds, output)
+                return output
+        finally:
+            if master is not None:
+                os.close(master)
+                os.close(slave)
+
+    def entries(self):
+        return sorted(self.state.glob("*.authorization"))
+
+    def assert_no_output(self):
+        self.assertFalse((self.workspace / "out").exists())
+        self.assertEqual((self.workspace / "installation.json").read_text(), "existing unmodified installation\n")
+
+    def test_local_checks_and_prepare_in_direct_and_split_topologies(self):
+        self.inaccessible_cli()
+        for split in (False, True):
+            with self.subTest(split=split):
+                self.config(split)
+                self.assertIn("fixture-worker", self.make("discover"))
+                self.assertIn("Permission denied", self.make("preflight", succeeds=False))
+                self.assertIn("Plan complete", self.make("prepare", "PLAN=1", answers=("prepare fixture-byoh",)))
+                self.assertEqual(self.entries(), [])
+                self.assertIn("PASS: prepared hosts", self.make("prepare", answers=("prepare fixture-byoh",)))
+                entries = {path: path.read_bytes() for path in self.entries()}
+                self.assertEqual(len(entries), 3)
+                self.assertIn("root SSH already works", self.make("prepare"))
+                self.assertEqual({path: path.read_bytes() for path in self.entries()}, entries)
+                self.assertIn("PASS: SSH and basic host preflight", self.make("preflight"))
+                for path in entries:
+                    path.unlink()
+        self.assertFalse((self.state / "ok-calls").exists())
+        self.assertFalse((self.root / "empty-cache").exists())
+        self.assert_no_output()
+
+    def test_quickstart_stops_on_changed_key(self):
+        self.inaccessible_cli()
+        output = self.make("-j4", "quickstart", answers=("prepare fixture-byoh",), scenario="changed-key", succeeds=False)
+        self.assertIn("Host key verification failed", output)
+        self.assertNotIn("Preparation plan", output)
+        self.assertEqual(self.entries(), [])
+        self.assertFalse((self.state / "ok-calls").exists())
+        self.assert_no_output()
+
+    def test_quickstart_stops_when_preparation_is_declined(self):
+        self.inaccessible_cli()
+        output = self.make("quickstart", answers=("no",), succeeds=False)
+        self.assertIn("preparation was not approved", output)
+        self.assertNotIn("PASS: SSH and basic host preflight", output)
+        self.assertEqual(self.entries(), [])
+        self.assertFalse((self.state / "ok-calls").exists())
+        self.assert_no_output()
+
+    def test_quickstart_stops_before_writing_if_one_host_is_blocked(self):
+        self.inaccessible_cli()
+        for scenario, message in (("root-policy", "requires administrator review"), ("timeout", "timed out")):
+            with self.subTest(scenario=scenario):
+                output = self.make("quickstart", answers=("prepare fixture-byoh",), scenario=scenario, succeeds=False)
+                self.assertIn(message, output)
+                self.assertNotIn("Type prepare", output)
+                self.assertEqual(self.entries(), [])
+        self.assertFalse((self.state / "ok-calls").exists())
+        self.assert_no_output()
+
+    def test_quickstart_reports_partial_application_and_stops(self):
+        self.inaccessible_cli()
+        output = self.make("quickstart", answers=("prepare fixture-byoh",), scenario="apply-failure", succeeds=False)
+        self.assertIn("APPLIED fixture-mgmt", output)
+        self.assertIn("authorization changed after the plan", output)
+        self.assertEqual([entry.name for entry in self.entries()], ["fixture-mgmt.authorization"])
+        self.assertFalse((self.state / "ok-calls").exists())
+        self.assert_no_output()
+
+    def test_quickstart_stops_on_standalone_preflight_failure(self):
+        self.inaccessible_cli()
+        output = self.make("quickstart", answers=("prepare fixture-byoh",), scenario="late-preflight-failure", succeeds=False)
+        self.assertIn("PASS: prepared hosts", output)
+        self.assertIn("fixture-worker: verify time synchronization", output)
+        self.assertFalse((self.state / "ok-calls").exists())
+        self.assert_no_output()
+
+    def test_generate_prints_pinned_fetch_instructions_if_cache_is_empty(self):
+        stub = self.bin / "ok"
+        stub.write_text(
+            '#!/bin/sh\n'
+            'if [ "$1" = version ]; then printf "%s\\n" "v1.2.0 595c21d44c33ab36cc65107601cd12471ef3fae6"; exit; fi\n'
+            'printf "%s\\n" "$*" >> "$BYOH_FIXTURE_STATE/ok-calls"\n'
+            'exit 1\n'
+        )
+        stub.chmod(0o700)
+        output = self.make("generate", succeeds=False)
+        self.assertIn("ok installer pull ghcr.io/openkubes/ok-installer@sha256:", output)
+        self.assertIn("ok installer verify sha256:", output)
+        self.assertNotIn("installer run", (self.state / "ok-calls").read_text())
+        self.assert_no_output()
+
+    def test_duplicate_yaml_keys_stop_before_ssh(self):
+        with (self.workspace / "hosts.yaml").open("a") as config:
+            config.write("cluster: duplicate\n")
+        self.assertIn("duplicate mapping key", self.make("discover", succeeds=False))
+        self.assertFalse((self.state / "calls").exists())
+
+    @unittest.skipUnless(SIGNED, "set OK_QUICKSTART_TEST_SIGNED=1 to use the verified v1.2.0 runtime")
+    def test_signed_quickstart_approvals_and_paired_output(self):
+        output = self.make("-j4", "quickstart", answers=("prepare fixture-byoh", "no"), succeeds=False)
+        self.assertIn("APPLIED fixture-mgmt", output)
+        self.assertIn("PASS: SSH and basic host preflight", output)
+        self.assertIn("teardown policy was not accepted", output)
+        self.assertEqual(len(self.entries()), 3)
+        self.assert_no_output()
+        # Reset only the fixture authorizations so both approvals are needed
+        # during the successful run as well.
+        for path in self.entries():
+            path.unlink()
+        output = self.make("-j4", "quickstart", answers=("prepare fixture-byoh", "without-backup"))
+        order = ["fixture-mgmt via", "Type prepare fixture-byoh", "PASS: SSH and basic host preflight",
+                 "Type without-backup", "Wrote out/fixture-byoh/"]
+        positions = [output.index(text) for text in order]
+        self.assertEqual(positions, sorted(positions))
+        out = self.workspace / "out/fixture-byoh"
+        profile = json.loads((out / "installation.json").read_text())
+        self.assertEqual(profile["format"], "ok-installation/v1")
+        self.assertEqual(profile["control_plane"]["address"], "192.0.2.2")
+        self.assertIs(profile["destroy_without_backup"], True)
+        self.assertIn("workloads:", (out / "hosts.yaml").read_text())
+        for path in out.iterdir():
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.assertEqual((self.workspace / "installation.json").read_text(), "existing unmodified installation\n")
+        self.assertIn("existing files match", self.make("generate"))
+        (out / "hosts.yaml").write_text("# drift\n")
+        self.assertIn("generated files differ", self.make("generate", succeeds=False))
+
+
+class GuestAuthorizationTest(unittest.TestCase):
+    def test_append_preserves_authorizations_and_rejects_stale_file(self):
+        spec = importlib.util.spec_from_file_location("prepare_host", EXAMPLE / "prepare_host.py")
+        guest = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guest)
+        with tempfile.TemporaryDirectory(prefix="byoh-authorization-test-") as name:
+            auth = Path(name) / ".ssh" / "authorized_keys"
+            auth.parent.mkdir(mode=0o700)
+            old = b'from="192.0.2.5",restrict ssh-ed25519 existing-key'
+            added = b'restrict,from="192.0.2.200" ssh-ed25519 operator-key'
+            auth.write_bytes(old)
+            auth.chmod(0o640)
+            guest.append_key(auth, old, added)
+            expected = old + b"\n" + added + b"\n"
+            self.assertEqual(auth.read_bytes(), expected)
+            self.assertEqual(stat.S_IMODE(auth.stat().st_mode), 0o640)
+            with self.assertRaisesRegex(SystemExit, "changed"):
+                guest.append_key(auth, old, added)
+            link = auth.with_name("symlink")
+            link.symlink_to(auth)
+            with self.assertRaises(OSError):
+                guest.append_key(link, expected, added)
+            self.assertEqual(auth.read_bytes(), expected)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

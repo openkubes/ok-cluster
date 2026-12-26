@@ -1,0 +1,85 @@
+name: BYOH Quickstart
+
+"on":
+  pull_request:
+    paths:
+      - 'examples/byoh-quickstart/**'
+      - 'tests/byoh_quickstart_test.py'
+      - 'tests/fixtures/byoh-quickstart/**'
+      - '.github/workflows/byoh-quickstart.yaml'
+
+permissions:
+  contents: read
+  attestations: read
+
+jobs:
+  compatibility:
+    name: BYOH Quickstart (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux-amd64
+            cli_sha256: f78ca365a29460999da8519887e5f4b7dec55900a1bd61eea36472a86f6c5d87
+          - runner: macos-15
+            platform: darwin-arm64
+            cli_sha256: 621e455929a1ee0f55be2fa4742ab82e63e38a6be415b8d1933cbfe18733ee95
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Install Ubuntu host-check dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get install -y --no-install-recommends ruby
+
+      - name: Test SSH preparation and workflow stops without a runtime
+        run: python3 -B tests/byoh_quickstart_test.py
+
+      - name: Install and verify the published CLI and signed runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLATFORM: ${{ matrix.platform }}
+          CLI_SHA256: ${{ matrix.cli_sha256 }}
+        run: |
+          base=https://github.com/openkubes/ok-cluster/releases/download/v1.2.0
+          archive="ok-v1.2.0-$PLATFORM.tar.gz"
+          cd "$RUNNER_TEMP"
+          curl --proto '=https' -fsSL --max-time 60 "$base/$archive" -o "$archive"
+          curl --proto '=https' -fsSL --max-time 60 "$base/install-ok.sh" -o install-ok.sh
+          echo '9cd062365c0976af73ba05b65a358445bf43abb089a25628c9247395e5c811b6  install-ok.sh' | shasum -a 256 -c -
+          gh attestation verify "$archive" --repo openkubes/ok-cluster \
+            --signer-workflow openkubes/ok-cluster/.github/workflows/ok-cli-build.yaml \
+            --source-digest 595c21d44c33ab36cc65107601cd12471ef3fae6
+          # The hosted Ubuntu image has writable ancestors under /home and
+          # /usr/local. Use a private bundle and a root-owned system link.
+          if [ "$RUNNER_OS" = Linux ]; then
+            staging=$(mktemp -d /tmp/ok-quickstart-cli.XXXXXXXX)
+            sh install-ok.sh --archive "$archive" --sha256 "$CLI_SHA256" \
+              --prefix "$staging/bundle" --bin-dir "$staging/bin" --link
+            cli=/usr/bin/ok
+            test ! -e "$cli" && test ! -L "$cli"
+            sudo ln -s "$(readlink -f "$staging/bin/ok")" "$cli"
+          else
+            sh install-ok.sh --archive "$archive" --sha256 "$CLI_SHA256" --link
+            cli="$HOME/.local/bin/ok"
+          fi
+          cache=$(mktemp -d /tmp/ok-quickstart-data.XXXXXXXX)
+          # Keep the canonical path on macOS, where /tmp is a symlink.
+          XDG_DATA_HOME=$(cd "$cache" && pwd -P)
+          export XDG_DATA_HOME
+          release=sha256:7c61b91f2cd18d948f05ae6fd6701512c7fcb60ba724bd6b2e876dc3a41a86e9
+          "$cli" installer pull "ghcr.io/openkubes/ok-installer@$release" --version v1.2.0
+          "$cli" installer verify "$release"
+          dirname "$cli" >> "$GITHUB_PATH"
+          echo "XDG_DATA_HOME=$XDG_DATA_HOME" >> "$GITHUB_ENV"
+
+      - name: Test approved Quickstart and native generation with fixtures
+        env:
+          OK_QUICKSTART_TEST_SIGNED: '1'
+        run: python3 -B tests/byoh_quickstart_test.py
