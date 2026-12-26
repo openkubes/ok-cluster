@@ -54,3 +54,22 @@ For repeatable setup, save the following as a private JSON file and run `ok init
 ```
 
 Noninteractive setup prepares local state. Lifecycle authorization in a regular release still requires the operator's terminal.
+
+## Storage on a fresh BYOH workload
+
+Starting with v1.2.2, a fresh BYOH workload installs the pinned Rancher Local Path
+Provisioner. `ok up` checks the controller and uses a temporary Pod and PVC to
+verify that the volume binds, supports reads and writes, and is reclaimed. It
+makes `local-path` the default only when the workload has no default StorageClass.
+An existing default and the settings of other StorageClasses are preserved.
+
+Use `ok init --no-local-path` or set `"local_path_storage": false` in the input
+JSON before initializing a context with another storage provider. This setting
+also applies to workloads added through that installation. Choose it upfront
+if a provider already uses the `local-path` name or runs its own Rancher controller.
+Existing installations retain their original runtime and storage configuration.
+
+Local-path volumes use the disk of the node that runs the workload. They are
+non-replicated and do not move to a different node after a node failure. Back up
+application data before retiring the workload or reusing its hosts. The guarded
+BYOH host reset removes the runtime's local-path data with the Kubernetes state.
