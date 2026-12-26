@@ -23,7 +23,7 @@ Edit `hosts.yaml`. Set the cluster name, SSH username and each guest's private I
 
 ## 3. Run the Quickstart
 
-Install the platform-specific CLI bundle using the checksum and attestation steps in the [v1.2.0 release](https://github.com/openkubes/ok-cluster/releases/tag/v1.2.0). If its runtime is absent, pull and verify it once:
+Install the platform-specific CLI bundle using the default installer location and the checksum and attestation steps in the [v1.2.0 release](https://github.com/openkubes/ok-cluster/releases/tag/v1.2.0). Put `$HOME/.local/bin` on your `PATH`. The runtime independently looks up the installed verifier in standard locations. If the runtime is absent, pull and verify it once:
 
 ```sh
 release=sha256:7c61b91f2cd18d948f05ae6fd6701512c7fcb60ba724bd6b2e876dc3a41a86e9

@@ -56,13 +56,13 @@ jobs:
           gh attestation verify "$archive" --repo openkubes/ok-cluster \
             --signer-workflow openkubes/ok-cluster/.github/workflows/ok-cli-build.yaml \
             --source-digest 595c21d44c33ab36cc65107601cd12471ef3fae6
-          sh install-ok.sh --archive "$archive" --sha256 "$CLI_SHA256" \
-            --prefix "$RUNNER_TEMP/ok-quickstart-cli" --bin-dir "$RUNNER_TEMP/ok-quickstart-bin" --link
+          # The signed runtime independently finds its verifier in standard CLI locations.
+          sh install-ok.sh --archive "$archive" --sha256 "$CLI_SHA256" --link
           export XDG_DATA_HOME="$RUNNER_TEMP/ok-quickstart-data"
           release=sha256:7c61b91f2cd18d948f05ae6fd6701512c7fcb60ba724bd6b2e876dc3a41a86e9
-          "$RUNNER_TEMP/ok-quickstart-bin/ok" installer pull "ghcr.io/openkubes/ok-installer@$release" --version v1.2.0
-          "$RUNNER_TEMP/ok-quickstart-bin/ok" installer verify "$release"
-          echo "$RUNNER_TEMP/ok-quickstart-bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/ok" installer pull "ghcr.io/openkubes/ok-installer@$release" --version v1.2.0
+          "$HOME/.local/bin/ok" installer verify "$release"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "XDG_DATA_HOME=$XDG_DATA_HOME" >> "$GITHUB_ENV"
 
       - name: Test approved Quickstart and native generation with fixtures
