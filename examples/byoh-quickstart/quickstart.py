@@ -1,4 +1,4 @@
-"""Prepare a three-host BYOH installation with the released v1.2.0 runtime."""
+"""Prepare a three-host BYOH installation with a verified release runtime."""
 
 from ipaddress import IPv4Address
 import json
@@ -360,12 +360,12 @@ def render(cluster, hosts):
     for host in (control, worker):
         data[host["role"]] = {field: host[field] for field in ("hostname", "address", "fingerprint")}
         data[host["role"]]["reboot"] = False
-    # The native validator expects the runtime binding that ok init adds.
     try:
         runtime = verified_runtime(oklab)
+        data["release"] = runtime.digest
         with TemporaryDirectory(prefix="byoh-profile-") as temporary:
             profile = Path(temporary).resolve() / "profile.json"
-            profile.write_text(json.dumps({**data, "release": runtime.digest}))
+            profile.write_text(json.dumps(data))
             _, inventory = installation.management_inputs(installation.profile(profile, runtime), runtime, profile)
     except RuntimeStop as error:
         raise Stop(str(error)) from None
@@ -422,7 +422,7 @@ def main(target):
         return
     preflight(hosts)
     if target == "preflight":
-        print("PASS: SSH and basic host preflight. Run make generate for native v1.2.0 validation.")
+        print("PASS: SSH and basic host preflight. Run make generate for signed runtime validation.")
         return
     files = render(cluster, hosts)
     destination = Path("out") / cluster

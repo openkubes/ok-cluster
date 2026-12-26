@@ -1,6 +1,6 @@
 # BYOH quickstart
 
-For a declarative first installation with v1.2.0, use the [BYOH Quickstart example](../examples/byoh-quickstart/README.md). It covers SSH preparation, a dedicated Linux operator node, and kubeconfig export.
+For a declarative first installation with v1.2.0 or the v1.2.1 acceptance build, use `make ready` in the [BYOH Quickstart example](../examples/byoh-quickstart/README.md). It covers SSH preparation, preflight and signed profile generation on macOS or a Linux operator node.
 
 Use this guide on macOS ARM64 or Linux AMD64/ARM64 with OpenSSH and `jq` on `PATH`. Prepare one Ubuntu AMD64 management VM, one control-plane VM and one worker VM. Obtain root SSH access and independently verified ED25519 SHA-256 fingerprints for each host. For a signed installation keep audit archives on a Linux host outside the management and workload VMs. On a separate Linux operator host with systemd and root SSH to localhost, run `ok init --audit-local` to keep the archive at `/srv/okx-audit` on the operator host. Otherwise enter a reachable existing Linux collector in the wizard. In both cases provide the collector's independently verified SSH fingerprint. The same collector can serve multiple workloads.
 

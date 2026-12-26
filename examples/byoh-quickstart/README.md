@@ -1,6 +1,6 @@
-# BYOH Quickstart for OK CLI v1.2.0
+# BYOH Quickstart for OK CLI
 
-Bring three dedicated Ubuntu 24.04 amd64 hosts for management, one control plane and one worker. This example prepares one installation for the [released OK CLI v1.2.0](https://github.com/openkubes/ok-cluster/releases/tag/v1.2.0). Run the Quickstart from a private copy of this directory on an Apple Silicon Mac or an Ubuntu 24.04 amd64 operator machine.
+Bring three dedicated Ubuntu 24.04 amd64 hosts for management, one control plane and one worker. This example supports [OK CLI v1.2.0](https://github.com/openkubes/ok-cluster/releases/tag/v1.2.0) and the signed v1.2.1 acceptance build. Run the Quickstart from a private copy of this directory on an Apple Silicon Mac or an Ubuntu 24.04 amd64 operator machine.
 
 ## 1. Prepare the operator and network
 
@@ -23,7 +23,9 @@ Edit `hosts.yaml`. Set the cluster name, SSH username and each guest's private I
 
 ## 3. Run the Quickstart
 
-Install the platform-specific CLI bundle using the default installer location and the checksum and attestation steps in the [v1.2.0 release](https://github.com/openkubes/ok-cluster/releases/tag/v1.2.0). Put `$HOME/.local/bin` on your `PATH`. The runtime independently looks up the installed verifier in standard locations. If the runtime is absent, pull and verify it once:
+Install the platform-specific OK CLI bundle with its checksum and release verification instructions. Use the bundle installer's default `$HOME/.local/bin/ok` path so the signed runtime can find its independent verifier on macOS and Linux. The runtime checks that other users cannot replace the verifier, including through a group-writable install directory. Confirm that `ok version` reports the build you intend to use.
+
+For v1.2.0, pull and verify the published runtime:
 
 ```sh
 release=sha256:7c61b91f2cd18d948f05ae6fd6701512c7fcb60ba724bd6b2e876dc3a41a86e9
@@ -31,20 +33,29 @@ ok installer pull "ghcr.io/openkubes/ok-installer@$release" --version v1.2.0
 ok installer verify "$release"
 ```
 
-In a terminal, run:
+For v1.2.1 private acceptance, obtain the owner's signed OCI layout and use its absolute path below:
 
 ```sh
-make quickstart
+release=sha256:2667b09c3ea249743990637fa78e1100113e6fe69744bc6ae098d33da73d6d6a
+ok installer pull "oci-layout:/absolute/path/to/oci-layout@$release" --version v1.2.1
+ok installer verify "$release"
 ```
 
-The targets run in order and stop on the first failure or declined approval. You can also run each target on its own:
+On first contact, run `make discover` in a terminal. Confirm each SSH key against a trusted console or administrator record before accepting it. Discovery derives fingerprints from the authenticated connection and verifies the guest's ED25519 key. A changed identity stops the workflow. Discovery leaves the guests untouched and first-use trust can add a local `known_hosts` entry.
 
-1. **`make discover`** uses standard OpenSSH trust. On first contact, verify the host key against a trusted console or administrator record before accepting it. The script derives fingerprints from the authenticated connection and verifies the guest's ED25519 key. A changed identity stops the workflow. Discovery writes no guest configuration. First-use trust can add a local `known_hosts` entry.
-2. **`make prepare`** shows the proposed root authorizations. Type `prepare <cluster>` to approve them. Each new entry uses OpenSSH's `restrict` option and is limited to the source IPv4 address the guest sees. Existing entries and daemon settings stay in place. Hosts with working root SSH need no change. Use `make prepare PLAN=1` for a plan without changes. To undo an applied entry, use the existing sudo account to remove only the line with the reported public-key fingerprint and exact `ok-byoh-quickstart:<cluster>` marker.
-3. **`make preflight`** checks noninteractive, pinned root SSH, host addresses, Ubuntu version, guest routes, clock synchronization and pending reboots. Discovery, preparation and preflight work without the signed runtime.
-4. **`make generate`** repeats preflight and uses the signed release to validate the profile and derive the native inventory. Type `without-backup` to select `destroy_without_backup`. A later separately approved teardown can remove Kubernetes data without making a recovery backup. This example uses host-local audit and leaves reboots disabled.
+Once the host keys are trusted, run:
 
-Edit only your top-level `hosts.yaml`. The output under `out/<cluster>/` contains the authoritative generated `installation.json` and the native OKLab `hosts.yaml` derived from it. Keep both private. Generation refuses to overwrite a differing pair. Move the old pair out of the way if you intentionally change the input.
+```sh
+make ready
+```
+
+`make ready` runs preparation, preflight and generation in order, even when parallel Make is enabled. It stops on the first failure or declined approval. You can also run each target on its own:
+
+1. **`make prepare`** shows the proposed root authorizations. Type `prepare <cluster>` to approve them. Each new entry uses OpenSSH's `restrict` option and is limited to the source IPv4 address the guest sees. Existing entries and daemon settings stay in place. Hosts with working root SSH need no change. Use `make prepare PLAN=1` for a plan without changes. To undo an applied entry, use the existing sudo account to remove only the line with the reported public-key fingerprint and exact `ok-byoh-quickstart:<cluster>` marker.
+2. **`make preflight`** checks noninteractive, pinned root SSH, host addresses, Ubuntu version, guest routes, clock synchronization and pending reboots. Discovery, preparation and preflight work without the signed runtime.
+3. **`make generate`** verifies the signed runtime for your CLI, repeats preflight, validates the profile and derives the native inventory. Type `without-backup` to select `destroy_without_backup`. A later separately approved teardown can remove Kubernetes data without making a recovery backup. This example uses host-local audit and leaves reboots disabled.
+
+Edit only your top-level `hosts.yaml`. The output under `out/<cluster>/` contains `installation.json`, pinned to the verified runtime, and the native OKLab `hosts.yaml` derived from it. Keep both private. Generation refuses to overwrite a differing pair. Archive earlier outputs if they differ when regenerating.
 
 ## 4. Install, export access and verify Kubernetes
 
@@ -72,4 +83,4 @@ Expect an API response of `ok` and two Ready nodes, the control plane and worker
 
 ## Test the example
 
-From the repository root, run `python3 -B tests/byoh_quickstart_test.py` for offline fixtures. Set `OK_QUICKSTART_TEST_SIGNED=1` after installing the CLI and signed runtime to test generation as well. The tests use temporary workspaces and fixture SSH endpoints. They do not operate on a cluster.
+From the repository root, run `python3 -B tests/byoh_quickstart_test.py` for offline fixtures. Set `OK_QUICKSTART_TEST_SIGNED=1` after installing a supported CLI and its signed runtime to test generation as well. The tests use temporary workspaces and fixture SSH endpoints. They do not operate on a cluster.
