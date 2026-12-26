@@ -56,13 +56,13 @@ jobs:
           gh attestation verify "$archive" --repo openkubes/ok-cluster \
             --signer-workflow openkubes/ok-cluster/.github/workflows/ok-cli-build.yaml \
             --source-digest 595c21d44c33ab36cc65107601cd12471ef3fae6
-          # The Ubuntu image's /home fails the signed verifier's ownership
-          # checks. Install under a private directory and use a standard link.
+          # The hosted Ubuntu image has writable ancestors under /home and
+          # /usr/local. Use a private bundle and a root-owned system link.
           if [ "$RUNNER_OS" = Linux ]; then
             staging=$(mktemp -d /tmp/ok-quickstart-cli.XXXXXXXX)
             sh install-ok.sh --archive "$archive" --sha256 "$CLI_SHA256" \
               --prefix "$staging/bundle" --bin-dir "$staging/bin" --link
-            cli=/usr/local/bin/ok
+            cli=/usr/bin/ok
             test ! -e "$cli" && test ! -L "$cli"
             sudo ln -s "$(readlink -f "$staging/bin/ok")" "$cli"
           else
