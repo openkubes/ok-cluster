@@ -18,6 +18,11 @@ ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "examples/byoh-quickstart"
 FIXTURE_SSH = ROOT / "tests/fixtures/byoh-quickstart/ssh.py"
 SIGNED = os.environ.get("OK_QUICKSTART_TEST_SIGNED") == "1"
+CLI_REVISION = "595c21d44c33ab36cc65107601cd12471ef3fae6"
+RELEASES = {
+    "v1.2.0": "sha256:7c61b91f2cd18d948f05ae6fd6701512c7fcb60ba724bd6b2e876dc3a41a86e9",
+    "v1.2.1": "sha256:2667b09c3ea249743990637fa78e1100113e6fe69744bc6ae098d33da73d6d6a",
+}
 
 
 class QuickstartTest(unittest.TestCase):
@@ -79,6 +84,17 @@ class QuickstartTest(unittest.TestCase):
         stub.chmod(0o700)
         self.env["XDG_DATA_HOME"] = str(self.root / "empty-cache")
 
+    def cli_with_empty_cache(self, version):
+        stub = self.bin / "ok"
+        stub.write_text(
+            '#!/bin/sh\n'
+            f'if [ "$1" = version ]; then printf "%s\\n" "{version} {CLI_REVISION}"; exit; fi\n'
+            'printf "%s\\n" "$*" >> "$BYOH_FIXTURE_STATE/ok-calls"\n'
+            'exit 1\n'
+        )
+        stub.chmod(0o700)
+        self.env["XDG_DATA_HOME"] = str(self.root / "empty-cache")
+
     def make(self, *args, answers=(), scenario="", succeeds=True):
         master, slave = pty.openpty() if answers else (None, subprocess.DEVNULL)
         try:
@@ -137,9 +153,9 @@ class QuickstartTest(unittest.TestCase):
         self.assertFalse((self.state / "ok-calls").exists())
         self.assert_no_output()
 
-    def test_quickstart_stops_when_preparation_is_declined(self):
+    def test_ready_stops_when_preparation_is_declined(self):
         self.inaccessible_cli()
-        output = self.make("quickstart", answers=("no",), succeeds=False)
+        output = self.make("-j4", "-k", "ready", answers=("no",), succeeds=False)
         self.assertIn("preparation was not approved", output)
         self.assertNotIn("PASS: SSH and basic host preflight", output)
         self.assertEqual(self.entries(), [])
@@ -157,36 +173,38 @@ class QuickstartTest(unittest.TestCase):
         self.assertFalse((self.state / "ok-calls").exists())
         self.assert_no_output()
 
-    def test_quickstart_reports_partial_application_and_stops(self):
+    def test_ready_reports_partial_application_and_stops(self):
         self.inaccessible_cli()
-        output = self.make("quickstart", answers=("prepare fixture-byoh",), scenario="apply-failure", succeeds=False)
+        output = self.make("ready", answers=("prepare fixture-byoh",), scenario="apply-failure", succeeds=False)
         self.assertIn("APPLIED fixture-mgmt", output)
         self.assertIn("authorization changed after the plan", output)
         self.assertEqual([entry.name for entry in self.entries()], ["fixture-mgmt.authorization"])
         self.assertFalse((self.state / "ok-calls").exists())
         self.assert_no_output()
 
-    def test_quickstart_stops_on_standalone_preflight_failure(self):
+    def test_ready_stops_on_standalone_preflight_failure(self):
         self.inaccessible_cli()
-        output = self.make("quickstart", answers=("prepare fixture-byoh",), scenario="late-preflight-failure", succeeds=False)
+        output = self.make("ready", answers=("prepare fixture-byoh",), scenario="late-preflight-failure", succeeds=False)
         self.assertIn("PASS: prepared hosts", output)
         self.assertIn("fixture-worker: verify time synchronization", output)
         self.assertFalse((self.state / "ok-calls").exists())
         self.assert_no_output()
 
     def test_generate_prints_pinned_fetch_instructions_if_cache_is_empty(self):
-        stub = self.bin / "ok"
-        stub.write_text(
-            '#!/bin/sh\n'
-            'if [ "$1" = version ]; then printf "%s\\n" "v1.2.0 595c21d44c33ab36cc65107601cd12471ef3fae6"; exit; fi\n'
-            'printf "%s\\n" "$*" >> "$BYOH_FIXTURE_STATE/ok-calls"\n'
-            'exit 1\n'
-        )
-        stub.chmod(0o700)
+        self.cli_with_empty_cache("v1.2.0")
         output = self.make("generate", succeeds=False)
-        self.assertIn("ok installer pull ghcr.io/openkubes/ok-installer@sha256:", output)
-        self.assertIn("ok installer verify sha256:", output)
-        self.assertNotIn("installer run", (self.state / "ok-calls").read_text())
+        self.assertIn(f'ok installer pull "ghcr.io/openkubes/ok-installer@{RELEASES["v1.2.0"]}" --version v1.2.0', output)
+        self.assertEqual((self.state / "ok-calls").read_text().splitlines(), [f"installer verify {RELEASES['v1.2.0']}"])
+        self.assert_no_output()
+
+    def test_ready_stops_at_missing_v121_runtime_after_preflight(self):
+        self.cli_with_empty_cache("v1.2.1")
+        output = self.make("-j4", "ready", "RELEASE=untrusted", answers=("prepare fixture-byoh",), succeeds=False)
+        self.assertEqual(output.count("APPLIED "), 3)
+        self.assertIn("PASS: SSH and basic host preflight", output)
+        self.assertIn(f'oci-layout:/absolute/path/to/oci-layout@{RELEASES["v1.2.1"]}', output)
+        self.assertEqual((self.state / "ok-calls").read_text().splitlines(), [f"installer verify {RELEASES['v1.2.1']}"])
+        self.assertNotIn("Type without-backup", output)
         self.assert_no_output()
 
     def test_duplicate_yaml_keys_stop_before_ssh(self):
@@ -195,9 +213,10 @@ class QuickstartTest(unittest.TestCase):
         self.assertIn("duplicate mapping key", self.make("discover", succeeds=False))
         self.assertFalse((self.state / "calls").exists())
 
-    @unittest.skipUnless(SIGNED, "set OK_QUICKSTART_TEST_SIGNED=1 to use the verified v1.2.0 runtime")
-    def test_signed_quickstart_approvals_and_paired_output(self):
-        output = self.make("-j4", "quickstart", answers=("prepare fixture-byoh", "no"), succeeds=False)
+    @unittest.skipUnless(SIGNED, "set OK_QUICKSTART_TEST_SIGNED=1 to use a verified runtime")
+    def test_signed_ready_approvals_and_paired_output(self):
+        version = subprocess.check_output(["ok", "version"], env=self.env, text=True, timeout=5).split()[0]
+        output = self.make("-j4", "ready", answers=("prepare fixture-byoh", "no"), succeeds=False)
         self.assertIn("APPLIED fixture-mgmt", output)
         self.assertIn("PASS: SSH and basic host preflight", output)
         self.assertIn("teardown policy was not accepted", output)
@@ -207,7 +226,7 @@ class QuickstartTest(unittest.TestCase):
         # during the successful run as well.
         for path in self.entries():
             path.unlink()
-        output = self.make("-j4", "quickstart", answers=("prepare fixture-byoh", "without-backup"))
+        output = self.make("-j4", "ready", answers=("prepare fixture-byoh", "without-backup"))
         order = ["fixture-mgmt via", "Type prepare fixture-byoh", "PASS: SSH and basic host preflight",
                  "Type without-backup", "Wrote out/fixture-byoh/"]
         positions = [output.index(text) for text in order]
@@ -215,6 +234,7 @@ class QuickstartTest(unittest.TestCase):
         out = self.workspace / "out/fixture-byoh"
         profile = json.loads((out / "installation.json").read_text())
         self.assertEqual(profile["format"], "ok-installation/v1")
+        self.assertEqual(profile["release"], RELEASES[version])
         self.assertEqual(profile["control_plane"]["address"], "192.0.2.2")
         self.assertIs(profile["destroy_without_backup"], True)
         self.assertIn("workloads:", (out / "hosts.yaml").read_text())
