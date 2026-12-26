@@ -25,6 +25,37 @@ type installerTestTransport func(*http.Request) (*http.Response, error)
 
 func (f installerTestTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
+func TestInstallationLocalPathOptOut(t *testing.T) {
+	p := testInstallationProfile()
+	if !p.localPathEnabled() {
+		t.Fatal("fresh installations should enable local-path storage by default")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "installation.json")
+	disabled, enabled := false, true
+	explicit := p
+	explicit.LocalPathStorage = &enabled
+	if !sameInstallation(p, explicit) {
+		t.Fatal("an explicit default must match an installation with the field omitted")
+	}
+	explicit.LocalPathStorage = &disabled
+	if err := writeInstallationJSON(path, explicit, false); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := readInstallation(path)
+	if err != nil || loaded.localPathEnabled() || !sameInstallation(explicit, loaded) || sameInstallation(p, loaded) {
+		t.Fatalf("the saved opt-out must bind this installation: %+v, %v", loaded, err)
+	}
+	explicit.LocalPathStorage = &enabled
+	if err := writeInstallationJSON(path, explicit, true); err != nil {
+		t.Fatal(err)
+	}
+	err = initInstallation(context.Background(), []string{"--file", path, "--no-local-path"}, strings.NewReader(""), io.Discard, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "conflicts with local_path_storage") {
+		t.Fatalf("conflicting local-path settings must fail before initialization: %v", err)
+	}
+}
+
 func TestInstallationAcquiresAVerifiedRuntimeWithoutPreinstall(t *testing.T) {
 	p := testInstallationProfile()
 	digest, layout, trust := byohReleaseLayout(t, true, lifecycle.EngineMarkerFile, "oklab/lib/installation.py")

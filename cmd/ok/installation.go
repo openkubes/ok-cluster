@@ -20,7 +20,7 @@ import (
 )
 
 const installationFormat = "ok-installation/v1"
-const installationUsage = "Usage: ok init [--context <name>] [--inventory hosts.yaml] [--audit-collector | --audit-local | --file installation.json] [--verbose|--debug|--json]"
+const installationUsage = "Usage: ok init [--context <name>] [--inventory hosts.yaml] [--audit-collector | --audit-local | --file installation.json] [--no-local-path] [--verbose|--debug|--json]"
 
 // Set by the release build from the approved immutable installer index.
 var defaultInstallerDigest string
@@ -40,6 +40,7 @@ type installationProfile struct {
 	Worker               installationMachine    `json:"worker"`
 	Collector            *installationCollector `json:"collector,omitempty"`
 	DestroyWithoutBackup bool                   `json:"destroy_without_backup"`
+	LocalPathStorage     *bool                  `json:"local_path_storage,omitempty"`
 	Release              string                 `json:"release,omitempty"`
 	DevelopmentRuntime   string                 `json:"development_runtime,omitempty"`
 	InventorySHA256      string                 `json:"inventory_sha256,omitempty"`
@@ -194,7 +195,15 @@ func sameInstallation(a, b installationProfile) bool {
 		return false
 	}
 	a.Collector, b.Collector = nil, nil
+	if a.localPathEnabled() != b.localPathEnabled() {
+		return false
+	}
+	a.LocalPathStorage, b.LocalPathStorage = nil, nil
 	return a == b
+}
+
+func (p installationProfile) localPathEnabled() bool {
+	return p.LocalPathStorage == nil || *p.LocalPathStorage
 }
 
 func selectedInstallation(args []string) bool {
@@ -265,6 +274,7 @@ func initInstallation(ctx context.Context, args []string, stdin io.Reader, stdou
 	inventory := flags.String("inventory", "", "native OKLab hosts.yaml")
 	localAudit := flags.Bool("audit-local", false, "use this Linux operator host as the audit collector")
 	externalAudit := flags.Bool("audit-collector", false, "configure a separate pinned audit collector")
+	noLocalPath := flags.Bool("no-local-path", false, "use another storage provider for this installation")
 	prefs := byohFlags{}
 	flags.BoolVar(&prefs.verbose, "verbose", false, "show additional progress")
 	flags.BoolVar(&prefs.debug, "debug", false, "show technical progress")
@@ -281,6 +291,7 @@ func initInstallation(ctx context.Context, args []string, stdin io.Reader, stdou
 	if *localAudit && runtime.GOOS != "linux" {
 		return errors.New("local audit uses the Linux operator host; on this platform use a reachable Linux audit collector")
 	}
+	localPath := !*noLocalPath
 	path, err := installationProfileFor(*contextName)
 	if err != nil {
 		return err
@@ -301,6 +312,9 @@ func initInstallation(ctx context.Context, args []string, stdin io.Reader, stdou
 	if *input != "" {
 		if err := readInstallationJSON(*input, &requested); err != nil {
 			return err
+		}
+		if *noLocalPath && requested.LocalPathStorage != nil && *requested.LocalPathStorage {
+			return errors.New("--no-local-path conflicts with local_path_storage in the installation file")
 		}
 		if requested.InventorySHA256 != "" {
 			return errors.New("use --inventory to import a native hosts.yaml")
@@ -361,6 +375,9 @@ func initInstallation(ctx context.Context, args []string, stdin io.Reader, stdou
 		if inventoryDigest != "" {
 			p.InventorySHA256, p.ControlPlane, p.Worker = inventoryDigest, installationMachine{}, installationMachine{}
 		}
+		if *noLocalPath {
+			p.LocalPathStorage = &localPath
+		}
 		p, err = promptInstallationWithDraft(ctx, stdin, stdout, p, func(draftProfile installationProfile) error {
 			return writeInstallationJSON(draft, draftProfile, true)
 		})
@@ -370,6 +387,9 @@ func initInstallation(ctx context.Context, args []string, stdin io.Reader, stdou
 		if err != nil {
 			return err
 		}
+	}
+	if *noLocalPath {
+		p.LocalPathStorage = &localPath
 	}
 	if *localAudit && (p.Collector == nil || p.Collector.SSHHost != "localhost") {
 		return errors.New("the saved installation uses a different audit collector")
