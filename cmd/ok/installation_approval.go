@@ -22,16 +22,19 @@ const guidedConfirmationEnv = "OKC_INSTALLATION_CONFIRMATION"
 
 var guidedSteps = []string{"bootstrap", "hosts-prepare", "commission", "authorize", "binding", "up"}
 
+const cleanupTransition = "09675b926810a1cb9a21b775afbbb2d9edc30bc5339e085c73d201c532467180->b9ded8aeed3806e6cc748ae2eae7b101915e127f4afd5e4eca361cc04ba17e68"
+
 type guidedPlan struct {
-	Format     string                      `json:"format"`
-	Profile    installationProfile         `json:"profile"`
-	ProfileSHA string                      `json:"profile_sha256"`
-	Runtime    lifecycle.Runtime           `json:"runtime"`
-	Steps      []string                    `json:"steps"`
-	Files      map[string]string           `json:"initial_files"`
-	ExpiresAt  time.Time                   `json:"expires_at"`
-	Teardown   *lifecycle.InstallationInfo `json:"teardown,omitempty"`
-	Handoff    *lifecycle.Runtime          `json:"workload_handoff,omitempty"`
+	CleanupTransition string                      `json:"cleanup_transition,omitempty"`
+	Format            string                      `json:"format"`
+	Profile           installationProfile         `json:"profile"`
+	ProfileSHA        string                      `json:"profile_sha256"`
+	Runtime           lifecycle.Runtime           `json:"runtime"`
+	Steps             []string                    `json:"steps"`
+	Files             map[string]string           `json:"initial_files"`
+	ExpiresAt         time.Time                   `json:"expires_at"`
+	Teardown          *lifecycle.InstallationInfo `json:"teardown,omitempty"`
+	Handoff           *lifecycle.Runtime          `json:"workload_handoff,omitempty"`
 }
 
 type guidedApproval struct {
@@ -113,6 +116,10 @@ func (d *installationDriver) beginGuidedApproval(state lifecycle.InstallationInf
 	}
 	plan := guidedPlan{Format: guidedConfirmation, Profile: profile, ProfileSHA: guidedDigest(content),
 		Runtime: runtime, Steps: steps, Files: initial, ExpiresAt: now.Add(30 * time.Minute)}
+	if runtime.IndexDigest == defaultInstallerDigest {
+		plan.CleanupTransition = cleanupTransition
+		lines = append(lines, "  Enrollment may replace the verified v1.2.3 cleanup helper and checksum on the listed workload hosts only: "+cleanupTransition)
+	}
 	d.run.ui.Close()
 	d.run.ui.Text(
 		"Installation plan for "+profile.Name,
@@ -469,6 +476,9 @@ func (a *guidedApproval) matches(step string, request, presentation lifecycle.Ev
 			role, workspace = "workload-operator", p.Name
 			expected["slot_uid"], expected["namespace_uid"], expected["cluster_uid"] = a.slotUID, nil, nil
 			expected["api_endpoint"] = a.endpoint
+			if a.plan.CleanupTransition != "" {
+				expected["cleanup_transition"] = a.plan.CleanupTransition
+			}
 			changes = []string{"bootstrap", "reserve", "enroll", "provision"}
 			if p.Collector != nil {
 				changes = append(changes, "audit-collector")

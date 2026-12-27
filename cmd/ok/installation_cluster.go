@@ -51,10 +51,22 @@ func (d *installationDriver) selectWorkload(name string) (string, error) {
 	return ws, nil
 }
 
+func validateRecoveryHandoff(target, original, development, name string, yes bool) error {
+	if !releaseDigest.MatchString(target) || !releaseDigest.MatchString(original) ||
+		target == original || development != "" || name == "management" || !validInstallationCluster(name) || yes {
+		return errors.New("interrupted teardown requires a named workload, interactive approval and a different signed release")
+	}
+	return nil
+}
+
 func runNamedInstallationCommand(ctx context.Context, action string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	flags := flag.NewFlagSet("ok "+action, flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	name := flags.String("cluster", "", "workload name or management")
+	var handoff string
+	if action == "down" {
+		flags.StringVar(&handoff, "handoff-to", "", "signed recovery runtime digest for an interrupted workload")
+	}
 	output := ""
 	version := ""
 	upgrade := action == "upgrade" || strings.HasPrefix(action, "upgrade ")
@@ -97,6 +109,24 @@ func runNamedInstallationCommand(ctx context.Context, action string, args []stri
 	if err != nil {
 		return err
 	}
+	if handoff != "" || hasFlag(args, "--handoff-to") || hasFlag(args, "-handoff-to") {
+		count := 0
+		for _, arg := range args {
+			key, _, _ := strings.Cut(arg, "=")
+			if key == "--handoff-to" || key == "-handoff-to" {
+				count++
+			}
+		}
+		if count != 1 {
+			return errors.New("choose exactly one signed recovery runtime")
+		}
+		if err := validateRecoveryHandoff(handoff, p.Release, p.DevelopmentRuntime, *name, prefs.yes); err != nil {
+			return err
+		}
+		if *name != p.Name {
+			return errors.New("recovery requires the original installation workload")
+		}
+	}
 	unlock, err := lockInstallation(filepath.Dir(path))
 	if err != nil {
 		return err
@@ -129,6 +159,12 @@ func runNamedInstallationCommand(ctx context.Context, action string, args []stri
 	case "up":
 		return d.targetStep(ws, "up", "Install or resume workload "+*name)
 	case "down":
+		if handoff != "" {
+			if err := d.targetStep(d.management, "lifecycle-status", "Verify management identity before teardown"); err != nil {
+				return err
+			}
+			d.handoff = handoff
+		}
 		return d.targetStep(ws, "destroy", "Tear down "+*name)
 	case "recover":
 		return d.targetStep(ws, "recover", "Recover "+*name)

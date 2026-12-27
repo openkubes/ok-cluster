@@ -226,3 +226,27 @@ func TestGuidedTeardownBindsHandoffToOriginalWorkloadOnly(t *testing.T) {
 		})
 	}
 }
+
+func TestCleanupTransitionBoundToGuidedWorkloadApproval(t *testing.T) {
+	profile := testInstallationProfile()
+	profile.Collector = nil
+	id := "sha256:" + strings.Repeat("a", 64)
+	a := guidedApproval{managementUID: "mgmt", slotUID: "slot", assets: []string{"cp"}, plan: guidedPlan{Profile: profile, CleanupTransition: cleanupTransition}}
+	req := lifecycle.Event{Operation: "up", RunID: "run", PlanID: id}
+	scope := map[string]any{"management_uid": "mgmt", "asset_ids": a.assets, "slot_uid": "slot", "namespace_uid": nil, "cluster_uid": nil, "api_endpoint": nil}
+	for _, pin := range []string{"", "unknown", cleanupTransition} {
+		if pin != "" {
+			scope["cleanup_transition"] = pin
+		}
+		payload, err := json.Marshal(map[string]any{"plan": map[string]any{
+			"operation": "up", "topology": "byoh", "workspace": profile.Name, "workspace_kind": "workload",
+			"target": profile.Name, "role": "workload-operator", "scope": scope, "changes": []string{"bootstrap", "reserve", "enroll", "provision", "register-guard", "protect"},
+			"plan_id": id, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a.matches("up", req, lifecycle.Event{RunID: "run", Details: payload}) != (pin == cleanupTransition) {
+			t.Fatal("unexpected approval for pin", pin)
+		}
+	}
+}

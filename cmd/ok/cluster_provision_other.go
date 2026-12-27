@@ -14,7 +14,7 @@ func clusterProvisionSignalContext(parent context.Context) (context.Context, con
 
 func configureClusterProvisionProcess(command *exec.Cmd) {}
 
-func configureGuidedLifecycleProcess(command *exec.Cmd) {}
+func configureGuidedLifecycleProcess(command *exec.Cmd, provisioning bool) {}
 
 func lockProvisionAllocation(string) (func(), error) {
 	return nil, errors.New("ok up provisioning requires macOS or Linux")
