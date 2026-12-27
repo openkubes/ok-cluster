@@ -190,6 +190,16 @@ func (d *installationDriver) step(dir, name, label string, quiet bool, args ...s
 		}
 		launch.Env = append(launch.Env, guidedConfirmationEnv+"="+guidedConfirmation)
 	}
+	if target == "destroy-from-release" && d.run.guided == nil {
+		if d.handoff == "" || launchRuntime(launch.Env).IndexDigest != d.handoff || dir != d.workload {
+			return nil, d.run.stop(errors.New("recovery handoff differs from the verified workload or runtime"))
+		}
+		// Keep the ordinary named-workload prompt. Never authorize management teardown.
+		launch.Env = append(launch.Env, guidedConfirmationEnv+"=interrupted-workload/v1")
+		original := d.run.release
+		d.run.release = d.handoff
+		defer func() { d.run.release = original }()
+	}
 	guided := d.run.guided
 	next := -1
 	if guided != nil && guided.nextIs(guidedStep(name, filepath.Base(dir), guided)) {
