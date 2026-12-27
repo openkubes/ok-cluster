@@ -4,7 +4,9 @@ For the **BYOH v1.2.3 Trainer**, follow the [versioned Quickstart](../examples/b
 
 ## Manual wizard for a single control plane
 
-Use this guide on macOS ARM64 or Linux AMD64/ARM64 with OpenSSH and `jq` on `PATH`. Prepare one Ubuntu AMD64 management VM, one control-plane VM and one worker VM. Obtain root SSH access and independently verified ED25519 SHA-256 fingerprints for each host. For a signed installation keep audit archives on a Linux host outside the management and workload VMs. On a separate Linux operator host with systemd and root SSH to localhost, run `ok init --audit-local` to keep the archive at `/srv/okx-audit` on the operator host. Otherwise enter a reachable existing Linux collector in the wizard. In both cases provide the collector's independently verified SSH fingerprint. The same collector can serve multiple workloads.
+Use this guide on macOS ARM64 or Linux AMD64/ARM64 with OpenSSH and `jq` on `PATH`. Prepare one Ubuntu AMD64 management VM, one control-plane VM and one worker VM. Obtain root SSH access and independently verified ED25519 SHA-256 fingerprints for each host. Kubernetes API auditing is mandatory. By default, logs stay on the management and control-plane hosts. This requires no collector or root SSH to the operator.
+
+For optional archiving, use `ok init --audit-collector` with an existing Linux collector or `ok init --audit-local` on a separate Linux operator with root SSH to localhost. Both options require systemd and an independently verified collector fingerprint.
 
 ## Install or upgrade the CLI
 
@@ -25,11 +27,11 @@ ok up
 ok status
 ```
 
-`ok init` asks for the hosts and audit collector and verifies the runtime. If interrupted, repeat `ok init` to review the saved answers or continue with the confirmed configuration. `ok up` shows the exact scope for approval. Repeat `ok up` to verify the completed installation. Run `ok recover` for an interrupted lifecycle operation.
+`ok init` asks for the hosts and verifies the runtime. If interrupted, repeat `ok init` to review the saved answers or continue with the confirmed configuration. `ok up` shows the exact scope for approval. Repeat `ok up` to verify the completed installation. Run `ok recover` for an interrupted lifecycle operation.
 
 ## Add another cluster
 
-Guided addition requires a runtime that supports it. A CLI-only upgrade keeps existing installations on their bound runtime. Bring two unused hosts with their own verified fingerprints. If you reuse a former management VM, verify that its original containers and volumes are gone. Remove Docker and the distribution's containerd and runc packages if they were installed for that management instance, so BYOH can install its pinned runtime. The existing management and collector are reused. Review each plan for the new hosts, the authority extension, the administrator authorization and the workload installation. Repeating the same add command continues from the saved profile and verifies completed steps.
+Guided addition requires a runtime that supports it. A CLI-only upgrade keeps existing installations on their bound runtime. Bring two unused hosts with their own verified fingerprints. If you reuse a former management VM, verify that its original containers and volumes are gone. Remove Docker and the distribution's containerd and runc packages if they were installed for that management instance, so BYOH can install its pinned runtime. The existing management host and any configured collector are reused. Review each plan for the new hosts, the authority extension, the administrator authorization and the workload installation. Repeating the same add command continues from the saved profile and verifies completed steps.
 
 ```sh
 ok cluster add second

@@ -1,11 +1,7 @@
-# Copy to hosts.yaml. Replace these examples with your own addresses and audit pin.
+# Copy to hosts.yaml. Replace these examples with your own addresses and keep host-local audit by default.
 format: ok-byoh-quickstart/v1
 cluster: first-byoh
 ssh_user: ubuntu
-collector:
-  ssh_host: audit.example.test
-  fingerprint: "SHA256:<verified ED25519 fingerprint>"
-  path: /srv/okx-audit
 management:
   guest_ip: 192.0.2.10
   # ssh_endpoint: management-vpn.example.test
