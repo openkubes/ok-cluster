@@ -1,5 +1,9 @@
 # BYOH quickstart
 
+For the **BYOH v1.2.3 Trainer**, follow the [versioned Quickstart](../examples/byoh-quickstart/README.md) from its private directory. Start with dedicated management, three control planes and one worker. Use `make discover`, `make ready`, the printed `ok init` command with both generated files, then `ok up`. The same guide covers single-control-plane installation.
+
+## Manual wizard for a single control plane
+
 Use this guide on macOS ARM64 or Linux AMD64/ARM64 with OpenSSH and `jq` on `PATH`. Prepare one Ubuntu AMD64 management VM, one control-plane VM and one worker VM. Obtain root SSH access and independently verified ED25519 SHA-256 fingerprints for each host. For a signed installation keep audit archives on a Linux host outside the management and workload VMs. On a separate Linux operator host with systemd and root SSH to localhost, run `ok init --audit-local` to keep the archive at `/srv/okx-audit` on the operator host. Otherwise enter a reachable existing Linux collector in the wizard. In both cases provide the collector's independently verified SSH fingerprint. The same collector can serve multiple workloads.
 
 ## Install or upgrade the CLI
