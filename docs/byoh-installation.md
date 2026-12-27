@@ -74,3 +74,18 @@ Local-path volumes use the disk of the node that runs the workload. They are
 non-replicated and do not move to a different node after a node failure. Back up
 application data before retiring the workload or reusing its hosts. The guarded
 BYOH host reset removes the runtime's local-path data with the Kubernetes state.
+
+## Safety notes
+
+Moved from the root README:
+
+- The signed runtime requires a CLI path other users cannot modify. If it
+  rejects a shared Homebrew prefix, use the release's `install-ok.sh` with
+  `--archive`, `--sha256`, and `--link`, then put `$HOME/.local/bin` first on `PATH`.
+- Allow TCP 6443 to the planned API addresses from the operator, management host,
+  and workload hosts. Use Pod and Service ranges that do not overlap each other
+  or the host network.
+- Keep exported kubeconfig credentials private and write them to a new output path.
+- `ok recover` resumes recorded work only. Backup restoration and disaster recovery
+  are outside the qualified scope. Before `ok down`, review the data-loss warning.
+- `ok preview` is experimental and limited to local authoring.
