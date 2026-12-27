@@ -29,6 +29,12 @@ and [build attestation](https://github.com/openkubes/ok-cluster/attestations/842
 
 ## Quickstart – Bring Your Own Hosts (BYOH)
 
+For the [v1.2.3 Quickstart and Trainer lesson](examples/byoh-quickstart/README.md),
+use `make discover`, `make ready`, the generated `ok init` command and `ok up`.
+The example defaults to three control planes, one worker and dedicated management.
+
+### Manual single-control-plane installation
+
 **Prepare three clean Ubuntu 24.04 amd64 machines** on a private IPv4 network:
 one dedicated Kind management host, one workload control plane, and one worker.
 Use an operator platform with signed runtime support, OpenSSH and `jq`. Set up
