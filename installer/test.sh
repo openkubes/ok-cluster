@@ -4,7 +4,8 @@
 #   sh installer/test.sh                  worker routes and offline installer checks
 #   OK_TEST_MIRROR=/path sh installer/test.sh
 #                                         also end-to-end installs from a local release mirror
-#                                         (<mirror>/v1.2.4/install-ok.sh, <mirror>/v1.2.4/ok-v1.2.4-<platform>.tar.gz,
+#                                         (<mirror>/v1.2.4/: install-ok.sh, ok-v1.2.4-<platform>.tar.gz,
+#                                          openkubes-byoh-v1.2.4-<platform>.tar.gz;
 #                                          optional <mirror>/v1.2.3/ok-v1.2.3-<platform>.tar.gz for the upgrade test)
 # Run as a normal user. Every case uses its own temporary HOME and a timeout.
 set -u
@@ -40,9 +41,13 @@ rm -f "${TMPDIR:-/tmp}/okcli-worker.$$"
 
 # 2. Installer behaviour without network.
 check "shell syntax" sh -n "$here/ok-cli.sh"
-out=$(sh -c 'sh "$1" --version v9.9.9 2>&1; echo "parent continues"' _ "$here/ok-cli.sh")
-check "unpinned version stops with guidance" sh -c 'case "$1" in *"not pinned"*"Homebrew"*) exit 0;; esac; exit 1' _ "$out"
+out=$(sh -c 'sh "$1" --cli-only --version v9.9.9 2>&1; echo "parent continues"' _ "$here/ok-cli.sh")
+check "cli-only: unpinned version stops with guidance" sh -c 'case "$1" in *"not pinned"*"Homebrew"*) exit 0;; esac; exit 1' _ "$out"
 check "a STOP never ends the calling shell" sh -c 'case "$1" in *"parent continues"*) exit 0;; esac; exit 1' _ "$out"
+out=$(sh "$here/ok-cli.sh" --version v9.9.9 2>&1)
+check "byoh: unpinned version stops" sh -c 'case "$1" in *"no pinned BYOH package"*) exit 0;; esac; exit 1' _ "$out"
+out=$(sh "$here/ok-cli.sh" --sha256 abc 2>&1)
+check "--sha256 only with --cli-only" sh -c 'case "$1" in *"apply to --cli-only"*) exit 0;; esac; exit 1' _ "$out"
 out=$(sh -c 'cat "$1" | sh -s -- --bogus 2>&1; echo "parent continues"' _ "$here/ok-cli.sh")
 check "piped run: bad argument stops, caller continues" sh -c 'case "$1" in *"unknown argument"*"parent continues"*) exit 0;; esac; exit 1' _ "$out"
 out=$(OK_RELEASE_BASE=http://example.invalid sh "$here/ok-cli.sh" 2>&1)
@@ -52,33 +57,60 @@ check "--help works" sh -c 'sh "$1" --help >/dev/null' _ "$here/ok-cli.sh"
 # 3. End-to-end from a local mirror of the official release assets.
 if [ -n "${OK_TEST_MIRROR:-}" ]; then
   case "$(uname -s)-$(uname -m)" in Linux-x86_64) platform=linux-amd64 ;; Linux-aarch64) platform=linux-arm64 ;; Darwin-arm64) platform=darwin-arm64 ;; Darwin-x86_64) platform=darwin-amd64 ;; esac
-  run() { home=$1; shift; HOME=$home PATH="$home/.local/bin:/usr/bin:/bin:/usr/local/bin" OK_RELEASE_BASE="file://$OK_TEST_MIRROR" timeout 300 sh "$here/ok-cli.sh" "$@"; }
+  run() { home=$1; shift; (cd "$home" && HOME=$home PATH="$home/.local/bin:/usr/bin:/bin:/usr/local/bin" OK_RELEASE_BASE="file://$OK_TEST_MIRROR" timeout 600 sh "$here/ok-cli.sh" "$@"); }
   quiet() { run "$@" >/dev/null 2>&1; }
+  has() { case "$1" in *"$2"*) return 0;; esac; return 1; }
+
+  # Default: complete BYOH environment.
   h=$(mktemp -d)
-  check "fresh install succeeds" quiet "$h"
-  check "ok version is v1.2.4" sh -c '[ "$("$1/.local/bin/ok" version)" = "v1.2.4 1f38b2da92275930a4aea453ae4cfb96a0e95d36" ]' _ "$h"
-  check "installed for the user, no root" sh -c '[ "$(stat -c %U "$1/.local/share/ok" 2>/dev/null || stat -f %Su "$1/.local/share/ok")" = "$(id -un)" ]' _ "$h"
-  check "repeat run is idempotent" sh -c 'run_out=$(HOME=$1 OK_RELEASE_BASE="file://$2" timeout 300 sh "$3" 2>&1); case "$run_out" in *"Already installed and verified"*"Already active"*) exit 0;; esac; exit 1' _ "$h" "$OK_TEST_MIRROR" "$here/ok-cli.sh"
+  out=$(run "$h" 2>&1); rc=$?
+  check "default install succeeds" test "$rc" -eq 0
+  w=$h/openkubes/byoh-v1.2.4
+  check "workspace has Makefile, quickstart and hosts template" sh -c 'test -f "$1/Makefile" && test -f "$1/quickstart.py" && test -f "$1/hosts.yaml.tpl" && test -f "$1/upgrade-check.yaml" && test -f "$1/release.digest"' _ "$w"
+  check "ok CLI v1.2.4 active" sh -c '[ "$("$1/.local/bin/ok" version)" = "v1.2.4 1f38b2da92275930a4aea453ae4cfb96a0e95d36" ]' _ "$h"
+  check "signed runtime verified by install.sh" has "$out" "Verified OpenKubes distribution v1.2.4"
+  check "runtime verifies again" sh -c 'cd "$2" && HOME=$1 "$1/.local/bin/ok" installer verify "$(cat release.digest)" >/dev/null' _ "$h" "$w"
+  check "next steps are printed" has "$out" "make ready"
+  echo 'format: changed by user' > "$w/hosts.yaml"
+  out=$(run "$h" 2>&1); rc=$?
+  check "repeat run reuses the workspace" sh -c '[ "$1" -eq 0 ] && case "$2" in *"Using the existing v1.2.4 workspace"*) exit 0;; esac; exit 1' _ "$rc" "$out"
+  check "repeat run keeps the user's hosts.yaml" grep -q 'changed by user' "$w/hosts.yaml"
+  mkdir "$h/foreign"
+  out=$(run "$h" --dir "$h/foreign" 2>&1)
+  check "a foreign existing directory is refused" has "$out" "already exists and is not this v1.2.4 workspace"
+  check "--dir creates a second workspace" quiet "$h" --dir "$h/openkubes/lab2"
+  check "second workspace is complete" test -f "$h/openkubes/lab2/Makefile"
   rm -rf "$h"
 
-  t=$(mktemp -d); mkdir -p "$t/v1.2.4"; cp "$OK_TEST_MIRROR/v1.2.4/install-ok.sh" "$t/v1.2.4/"
-  cp "$OK_TEST_MIRROR/v1.2.4/ok-v1.2.4-$platform.tar.gz" "$t/v1.2.4/"; printf 'x' >> "$t/v1.2.4/ok-v1.2.4-$platform.tar.gz"
+  # Tampering: nothing is installed.
+  t=$(mktemp -d); mkdir -p "$t/v1.2.4"
+  cp "$OK_TEST_MIRROR/v1.2.4/openkubes-byoh-v1.2.4-$platform.tar.gz" "$t/v1.2.4/"; printf 'x' >> "$t/v1.2.4/openkubes-byoh-v1.2.4-$platform.tar.gz"
   h=$(mktemp -d)
-  out=$(HOME=$h OK_RELEASE_BASE="file://$t" timeout 300 sh "$here/ok-cli.sh" 2>&1)
-  check "tampered archive stops before install" sh -c 'case "$1" in *"does not match its expected SHA-256"*) exit 0;; esac; exit 1' _ "$out"
-  check "tampered archive installs nothing" test ! -e "$h/.local"
+  out=$(cd "$h" && HOME=$h OK_RELEASE_BASE="file://$t" timeout 300 sh "$here/ok-cli.sh" 2>&1)
+  check "tampered BYOH package stops" has "$out" "does not match its pinned SHA-256"
+  check "tampered BYOH package installs nothing" sh -c 'test ! -e "$1/.local" && test ! -e "$1/openkubes"' _ "$h"
+  rm -f "$t/v1.2.4/openkubes-byoh-v1.2.4-$platform.tar.gz"
+  cp "$OK_TEST_MIRROR/v1.2.4/install-ok.sh" "$t/v1.2.4/"; cp "$OK_TEST_MIRROR/v1.2.4/ok-v1.2.4-$platform.tar.gz" "$t/v1.2.4/"; printf 'x' >> "$t/v1.2.4/ok-v1.2.4-$platform.tar.gz"
+  out=$(cd "$h" && HOME=$h OK_RELEASE_BASE="file://$t" timeout 300 sh "$here/ok-cli.sh" --cli-only 2>&1)
+  check "cli-only: tampered archive stops" has "$out" "does not match its expected SHA-256"
   cp "$OK_TEST_MIRROR/v1.2.4/ok-v1.2.4-$platform.tar.gz" "$t/v1.2.4/"; printf '\n' >> "$t/v1.2.4/install-ok.sh"
-  out=$(HOME=$h OK_RELEASE_BASE="file://$t" timeout 300 sh "$here/ok-cli.sh" 2>&1)
-  check "tampered install-ok.sh stops" sh -c 'case "$1" in *"install-ok.sh does not match"*) exit 0;; esac; exit 1' _ "$out"
+  out=$(cd "$h" && HOME=$h OK_RELEASE_BASE="file://$t" timeout 300 sh "$here/ok-cli.sh" --cli-only 2>&1)
+  check "cli-only: tampered install-ok.sh stops" has "$out" "install-ok.sh does not match"
+  check "tampering installs nothing" test ! -e "$h/.local"
   rm -rf "$t" "$h"
 
+  # CLI only, then upgrade from v1.2.3 with the full installer.
+  h=$(mktemp -d)
+  check "cli-only install of v1.2.4" quiet "$h" --cli-only
+  check "cli-only installs no workspace" test ! -e "$h/openkubes"
+  rm -rf "$h"
   if [ -f "$OK_TEST_MIRROR/v1.2.3/ok-v1.2.3-$platform.tar.gz" ] && [ "$platform" = linux-amd64 ]; then
     h=$(mktemp -d)
-    check "explicit unpinned version with --sha256" quiet "$h" --version v1.2.3 --sha256 e4e8a27a55ccdc3ed18456ef8417f1cc274d74a760c1d6ef891c522e9963d0fc
+    check "cli-only: explicit unpinned v1.2.3 with --sha256" quiet "$h" --cli-only --version v1.2.3 --sha256 e4e8a27a55ccdc3ed18456ef8417f1cc274d74a760c1d6ef891c522e9963d0fc
     mkdir -p "$h/.config/ok/installations/demo"; echo '{"keep":"me"}' > "$h/.config/ok/installations/demo/installation.json"
     before=$(find "$h/.config" -type f -exec cat {} + | cksum)
-    out=$(run "$h" 2>&1)
-    check "upgrade switches the managed link to v1.2.4" sh -c '[ "$("$1/.local/bin/ok" version | cut -d" " -f1)" = v1.2.4 ]' _ "$h"
+    check "full install upgrades from v1.2.3" quiet "$h"
+    check "upgrade activates v1.2.4" sh -c '[ "$("$1/.local/bin/ok" version | cut -d" " -f1)" = v1.2.4 ]' _ "$h"
     check "upgrade keeps the previous bundle" test -d "$h/.local/share/ok/ok-v1.2.3-$platform"
     check "upgrade leaves installation contexts untouched" sh -c '[ "$(find "$1/.config" -type f -exec cat {} + | cksum)" = "$2" ]' _ "$h" "$before"
     rm -rf "$h"

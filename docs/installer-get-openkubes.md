@@ -1,4 +1,4 @@
-# CLI installation endpoint: get.openkubes.ai/ok-cli
+# Installation endpoint: get.openkubes.ai/ok-cli
 
 Status: proposal and test candidate. Not deployed.
 
@@ -6,36 +6,37 @@ Status: proposal and test candidate. Not deployed.
 
 ```sh
 curl -fsSL https://get.openkubes.ai/ok-cli | sh
-curl -fsSL https://get.openkubes.ai/ok-cli | sh -s -- --version v1.2.4
 ```
 
-Inspect before running:
+This one command installs a complete BYOH environment from the existing v1.2.4 release artifacts, without any change to the released CLI:
+
+- the `ok` CLI, under `~/.local` with the link `~/.local/bin/ok`;
+- the signed BYOH runtime, verified by digest;
+- a workspace `~/openkubes/byoh-<version>` with the `Makefile` for `make discover` and `make ready`, `quickstart.py`, `prepare_host.py`, `hosts.yaml.tpl`, `upgrade-check.yaml`, `TRAINER.md`, `release.digest` and `SHA256SUMS`.
+
+Options:
 
 ```sh
-curl -fsSLo ok-cli.sh https://get.openkubes.ai/ok-cli
-less ok-cli.sh
-sh ok-cli.sh
+curl -fsSL https://get.openkubes.ai/ok-cli | sh -s -- --version v1.2.4
+curl -fsSL https://get.openkubes.ai/ok-cli | sh -s -- --dir ~/openkubes/lab2
+curl -fsSL https://get.openkubes.ai/ok-cli | sh -s -- --cli-only
+curl -fsSLo ok-cli.sh https://get.openkubes.ai/ok-cli && less ok-cli.sh && sh ok-cli.sh
 ```
 
-Homebrew stays supported: `brew install openkubes/tap/ok`.
+`--dir` creates another workspace from the same verified package. Homebrew stays supported for the CLI: `brew install openkubes/tap/ok`.
 
 ## Design
 
-`installer/ok-cli.sh` is a thin bootstrap around the release's own `install-ok.sh`. It is not a second installation engine.
+`installer/ok-cli.sh` is a thin bootstrap. It adds no packaging and no installation logic of its own.
 
-1. Detects Linux or macOS on amd64 or arm64. Anything else stops with a clear message.
-2. Downloads `install-ok.sh` and `ok-<version>-<os>-<arch>.tar.gz` from the official GitHub release.
-3. Checks both against SHA-256 values pinned in the script. The script is served from get.openkubes.ai, a channel independent of the release download, just as the Homebrew tap pins the same values. For v1.2.4 the pinned values equal the release `SHA256SUMS`, the Homebrew formula and the value embedded in the qualified BYOH package.
-4. Runs `install-ok.sh --archive … --sha256 … --link`, or `--upgrade` when `~/.local/bin/ok` already links to a managed bundle. `install-ok.sh` verifies the bundle again (layout, Git commits, `ok version`), installs under `~/.local/share/ok` without root, never overwrites a bundle and never edits shell startup files.
-5. Installation contexts are never touched; they keep their saved runtime bindings. The signed runtime is still verified by digest by `ok init` and `ok installer verify`.
+1. It detects Linux or macOS on amd64 or arm64. The BYOH package exists for Linux amd64, Linux arm64 and Apple Silicon; on an Intel Mac it offers `--cli-only`.
+2. It downloads the signed release package `openkubes-byoh-<version>-<platform>.tar.gz` and checks it against a SHA-256 pinned in the script. The script is served from get.openkubes.ai, a channel independent of the GitHub download. The pinned values equal the release notes and `SHA256SUMS`; the CLI values also equal the Homebrew formula.
+3. It unpacks the package as the workspace. An existing workspace of the same version is reused and its files are kept; any other existing path is refused.
+4. The package's own `cli/install-ok.sh` (pinned) installs the CLI with `--link`, or `--upgrade` over an existing managed link. It verifies the bundle layout, Git commits and `ok version`, installs without root and never overwrites a bundle.
+5. The package's own `./install.sh` verifies every package file against the pinned manifest, confirms the CLI build, and pulls and verifies the signed runtime.
+6. Installation contexts and their runtime bindings are never touched. Upgrades keep the previous CLI bundle for a rollback.
 
-Behaviour:
-
-- `--version` or `OK_VERSION` selects a release. A release that is not pinned needs `--sha256` with a checksum from an independent channel.
-- `--verify-provenance` additionally runs `gh attestation verify` on the archive.
-- Root and sudo are refused.
-- Every error ends the script only, never the calling shell, including when it runs from `curl | sh`. `main` runs on the last line, so a truncated download executes nothing.
-- `OK_RELEASE_BASE=file:///path` installs from a local or air-gapped mirror. The pinned checksums still apply, and plain http is refused.
+Root and sudo are refused. Every error ends the script only, never the calling shell, including when it runs from `curl | sh`, and `main` runs on the last line, so a truncated download executes nothing. `OK_RELEASE_BASE=file:///path` installs from a local or air-gapped mirror; the pinned checksums still apply and plain http is refused. With `--cli-only`, `--sha256` accepts an unpinned release and `--verify-provenance` adds `gh attestation verify`.
 
 ## Endpoint
 
@@ -53,7 +54,7 @@ The Worker's current source is not in a repository. Before deploying, compare it
 
 ## Release process
 
-For each CLI release, add the four archive checksums (and `install-ok.sh` if it changed) to `pinned()`, set `DEFAULT_VERSION`, run the tests, rebuild the Worker and deploy it after approval. Rollback: redeploy the previous Worker version in Cloudflare.
+For each release, add the CLI archive, BYOH package and `install-ok.sh` checksums to `pinned()`, set `DEFAULT_VERSION`, run the tests, rebuild the Worker and deploy it after approval. Rollback: redeploy the previous Worker version in Cloudflare.
 
 ## Console
 
@@ -66,4 +67,11 @@ sh installer/test.sh
 OK_TEST_MIRROR=/path/to/mirror sh installer/test.sh
 ```
 
-Covered: Worker routes, piped and direct error handling, http refusal, a fresh install from a mirror of the official v1.2.4 assets, idempotent repeat, tampered archive and installer, an explicit v1.2.3 with `--sha256`, and an upgrade from v1.2.3 to v1.2.4 that keeps the previous bundle and leaves installation contexts untouched. Run as a normal user.
+Covered (38 cases, run as a normal user against a mirror of the official v1.2.4 and v1.2.3 assets):
+- Worker routes.
+- Piped and direct error handling, and http refusal.
+- Default install with workspace contents, CLI version and runtime verification.
+- Workspace reuse that keeps the user's `hosts.yaml`, refusal of a foreign directory, and a second workspace with `--dir`.
+- Tampered package, archive and installer.
+- `--cli-only`.
+- An upgrade from a v1.2.3 CLI that keeps the previous bundle and leaves installation contexts untouched.
