@@ -4,7 +4,7 @@ For the shortest single- and multicluster setup, see the [BYOH quickstart](byoh-
 
 Install the approved OK CLI for macOS ARM64, Linux AMD64 or Linux ARM64. Run `install-ok.sh --archive <archive> --sha256 <trusted-sha256> --link` to install and activate it. Use `--upgrade` to activate a verified bundle over an existing managed CLI. The same verified package can be installed and activated again. For CLI rollback, run `--upgrade` with the previous archive and its independently obtained SHA-256. Run `ok version` to confirm which CLI your shell is using.
 
-Prepare an Ubuntu 24.04 management host and two Ubuntu BYOH hosts, one control plane and one worker. The operator needs OpenSSH and jq on PATH, noninteractive root SSH to the prepared hosts and the audit collector, and access to the private Kubernetes API addresses. Obtain each ED25519 SHA-256 fingerprint independently, for example from a VM console, the bare-metal provisioning console or an approved inventory.
+Prepare an Ubuntu 24.04 management host and two Ubuntu BYOH hosts, one control plane and one worker. The operator needs OpenSSH and jq on PATH, noninteractive root SSH to the prepared hosts and any explicitly configured collector, and access to the private Kubernetes API addresses. Obtain each ED25519 SHA-256 fingerprint independently, for example from a VM console, the bare-metal provisioning console or an approved inventory.
 
 ```text
 ok init
@@ -17,7 +17,7 @@ ok down
 
 A repeat verifies or resumes the selected installation. Use `ok recover` when a lifecycle operation was interrupted and preserve the original receipts. After verified teardown, use `ok init --context <new-name>` to begin a clean installation with the current CLI's runtime. Use `ok context` to list contexts, `ok context use <name>` to select one and `ok context paths` to inspect its saved inputs, runtime, logs and evidence. Earlier installations remain selectable as `default`. The user configuration holds the active context. Each workspace retains its reviewed input snapshot and receipts. New workspaces reuse Python and PyYAML from their authenticated immutable runtime.
 
-On macOS, enter a reachable Linux audit collector with a persistent archive directory. On Linux, `ok init --audit-local` can use the Linux operator host via independently pinned root SSH to localhost. The collector stays separate from the management host and BYOH pool. Retain the archive when retiring a cluster.
+Kubernetes API auditing is mandatory. The default installation retains logs on each audited host and requires no collector. To add off-host archiving, use `ok init --audit-collector` with a separate Linux collector or `ok init --audit-local` on a dedicated Linux operator. The latter requires root SSH to localhost. Verify the collector fingerprint independently and retain the archive when retiring a cluster.
 
 ## Use an existing inventory
 
@@ -27,7 +27,7 @@ ok up
 ok status
 ```
 
-Use the native OKLab `hosts.yaml` sections `hosts`, `workloads` and `listeners`. The wizard asks for the workload name, management identity and audit settings. It takes the host addresses, ED25519 fingerprints and reboot policies from the reviewed file. `--file installation.json` can also supply the wizard inputs. Omit `control_plane` and `worker` from the JSON when passing `--inventory`.
+Use the native OKLab `hosts.yaml` sections `hosts`, `workloads` and `listeners`. The wizard asks for the workload name, management identity and any requested collector settings. It takes the host addresses, ED25519 fingerprints and reboot policies from the reviewed file. `--file installation.json` can also supply the wizard inputs. Omit `control_plane` and `worker` from the JSON when passing `--inventory`.
 
 The host catalog can include spares and several workload assignments. OKLab verifies catalog identities before admitting them to Reservation Authority. Only the selected workload's pool is enrolled and provisioned. The inventory may use stable asset IDs and optionally pinned machine IDs for VM or bare-metal hosts. Exporters such as OK-VM or OpenTofu can supply the native file when they have independently authenticated fingerprints.
 
@@ -48,12 +48,13 @@ For repeatable setup, save the following as a private JSON file and run `ok init
   },
   "control_plane": {"hostname": "openkubes-cp", "address": "192.0.2.11", "fingerprint": "SHA256:<verified fingerprint>"},
   "worker": {"hostname": "openkubes-worker", "address": "192.0.2.12", "fingerprint": "SHA256:<verified fingerprint>"},
-  "collector": {"ssh_host": "audit.example.test", "fingerprint": "SHA256:<verified fingerprint>", "path": "/srv/okx-audit"},
   "destroy_without_backup": true
 }
 ```
 
 Noninteractive setup prepares local state. Lifecycle authorization in a regular release still requires the operator's terminal.
+
+For optional archiving, add a top-level `"collector"` field with the value `{"ssh_host": "audit.example.test", "fingerprint": "SHA256:<verified fingerprint>", "path": "/srv/okx-audit"}`. Use the real host and verified fingerprint.
 
 ## Storage on a fresh BYOH workload
 

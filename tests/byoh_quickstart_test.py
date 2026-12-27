@@ -63,7 +63,6 @@ class QuickstartTest(unittest.TestCase):
 
     def config(self, split=False):
         text = "format: ok-byoh-quickstart/v1\ncluster: fixture-byoh\nssh_user: ubuntu\n"
-        text += f"collector:\n  ssh_host: audit.example.test\n  fingerprint: {self.collector}\n  path: /srv/okx-audit\n"
         for number, (role, host) in enumerate(zip(("management", "control_plane", "worker"), self.hosts), start=1):
             address = host["address"]
             text += f"{role}:\n  guest_ip: {address}\n"
@@ -232,7 +231,30 @@ class QuickstartTest(unittest.TestCase):
         self.assertFalse((self.state / "calls").exists())
         self.assert_no_output()
 
-    def initialize(self, out):
+    def add_collector(self, host):
+        collector = dict(ssh_host=host, fingerprint=self.collector, path="/srv/okx-audit")
+        with (self.workspace / "hosts.yaml").open("a") as file:
+            file.write("collector: " + json.dumps(collector) + "\n")
+        return collector
+
+    def test_collector_must_be_explicit_and_valid(self):
+        path = self.workspace / "hosts.yaml"
+        original = path.read_text()
+        for value in ("null", "{}", "{ssh_host: localhost}"):
+            path.write_text(original + f"collector: {value}\n")
+            self.assertIn("collector", self.make("ready", succeeds=False))
+        path.write_text(original)
+        self.add_collector(self.hosts[0]["address"])
+        self.assertIn("separate", self.make("ready", succeeds=False))
+        self.assertFalse((self.state / "calls").exists())
+        self.assert_no_output()
+
+    def initialize(self, out, collector=None):
+        profile = json.loads((out / "installation.json").read_text())
+        if collector is None:
+            self.assertNotIn("collector", profile)
+        else:
+            self.assertEqual(profile["collector"], collector)
         # Only the verified runtime cache is shared. Never activate a real operator context.
         home = self.root / "home"
         home.mkdir(mode=0o700)
@@ -247,9 +269,35 @@ class QuickstartTest(unittest.TestCase):
         context = subprocess.check_output(["ok", "context"], env=env, text=True, timeout=10)
         self.assertIn(RELEASE, context)
         self.assertIn("fixture-byoh", context)
+        # Inspect the signed runtime's actual management configuration after init.
+        day0, = (home / "state").rglob("management/day0.yaml")
+        cfg = json.loads(subprocess.check_output(
+            ["ruby", "-rpsych", "-rjson", "-e", "puts JSON.generate(Psych.safe_load(File.read(ARGV[0])))",
+             str(day0)], text=True, timeout=10))
+        self.assertIs(cfg["apiAudit"], True)
+        if collector is None:
+            self.assertNotIn("audit", cfg)
+        else:
+            self.assertEqual(cfg["audit"]["collector"], {
+                "sshHost": collector["ssh_host"], "sshFingerprint": collector["fingerprint"],
+                "path": collector["path"]})
+
+    def check_optional_collector(self, host):
+        collector = self.add_collector(host)
+        self.make("ready", answers=("prepare fixture-byoh", "without-backup"))
+        self.initialize(self.workspace / "out/fixture-byoh", collector)
 
     @unittest.skipUnless(SIGNED, "requires verified runtime")
-    def test_signed_ha_ready_and_init(self):
+    def test_signed_operator_collector(self):
+        self.check_optional_collector("localhost")
+
+    @unittest.skipUnless(SIGNED, "requires verified runtime")
+    def test_signed_external_collector(self):
+        self.ha()
+        self.check_optional_collector("audit.example.test")
+
+    @unittest.skipUnless(SIGNED, "requires verified runtime")
+    def test_signed_ha_host_local_ready_and_init(self):
         self.ha()
         self.assertIn("fixture-cp5", self.make("discover"))
         output = self.make("ready", answers=("prepare fixture-byoh", "without-backup"))
@@ -271,7 +319,7 @@ class QuickstartTest(unittest.TestCase):
         self.assertFalse((self.state / "calls").exists())
 
     @unittest.skipUnless(SIGNED, "set OK_QUICKSTART_TEST_SIGNED=1 to use a verified runtime")
-    def test_signed_ready_approvals_and_paired_output(self):
+    def test_signed_singleton_host_local_ready_and_approvals(self):
         self.make("discover")
         output = self.make("-j4", "ready", answers=("prepare fixture-byoh", "no"), succeeds=False)
         self.assertIn("APPLIED fixture-mgmt", output)

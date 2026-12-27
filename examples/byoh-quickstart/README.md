@@ -14,9 +14,11 @@ Use a **dedicated Linux admin node** on the private guest network. Connect to it
 
 ### API and audit prerequisites
 
-For HA, reserve a private TCP 6443 frontend outside the guest, management and collector addresses. It must accept TCP connections before provisioning and pass TLS through to healthy control planes on 6443. Verify the path from the operator, management and every guest. Keep addresses outside Pod 10.244.0.0/16 and Service 10.96.0.0/12 ranges.
+For HA, reserve a private TCP 6443 frontend separate from all host addresses. It must accept TCP connections before provisioning and pass TLS through to healthy control planes on 6443. Verify the path from the operator, management and every guest. Keep addresses outside Pod 10.244.0.0/16 and Service 10.96.0.0/12 ranges.
 
-Use an existing Linux audit collector with systemd, noninteractive root SSH and dedicated storage at `/srv/okx-audit`. A separate Linux operator with these prerequisites can use `localhost`. From a Mac use a reachable Linux collector. Obtain its ED25519 fingerprint and each guest fingerprint independently from trusted consoles (`ssh-keygen -E sha256 -lf /etc/ssh/ssh_host_ed25519_key.pub`). The Quickstart does not prepare the collector.
+Kubernetes API auditing is mandatory. By default, management and control-plane hosts retain their own logs. No collector or root SSH to the operator is needed. Local logs share the host’s failure domain.
+
+Obtain each guest’s ED25519 fingerprint independently from a trusted console (`ssh-keygen -E sha256 -lf /etc/ssh/ssh_host_ed25519_key.pub`).
 
 ## 2. Install and verify the release
 
@@ -58,7 +60,22 @@ chmod 600 hosts.yaml
 
 Edit `hosts.yaml`. Set the cluster name, SSH username and each guest's private IPv4 address. Leave `ssh_endpoint` out for direct routing. Set it if discovery uses a separate DNS name, SSH alias or VPN address. For management, the endpoint also goes to OK CLI and must work on TCP 22 without an SSH alias. Control-plane and worker overrides are for discovery only. The released runtime still reaches these hosts directly at their guest IPs.
 
-For HA, keep all three control planes and set `api_ip` to the frontend. Enter the collector host and its independently verified fingerprint. For a single control plane, remove `api_ip` and keep just the first list entry. Its guest IP serves the API directly.
+For HA, keep all three control planes and set `api_ip` to the frontend. For a single control plane, remove `api_ip` and keep just the first list entry. Its guest IP serves the API directly.
+
+### Optional off-host archive
+
+For the standard Trainer installation, **omit the entire `collector` block**. Continue to step 4.
+
+For an independent archive, add this top-level block to `hosts.yaml` before discovery. Use an existing Linux collector outside the management and workload hosts with systemd, approved noninteractive root SSH and dedicated storage. Verify its ED25519 fingerprint independently. The Quickstart does not prepare collector access.
+
+```yaml
+collector:
+  ssh_host: audit.example.test
+  fingerprint: "SHA256:<verified ED25519 fingerprint>"
+  path: /srv/okx-audit
+```
+
+A separate Linux operator can act as the collector by setting `ssh_host: localhost` with its own fingerprint and approved root SSH to localhost. Both collector modes add off-host archiving to the mandatory local audit logs. Use the same generated-file commands below for all modes.
 
 ## 4. Discover and prepare
 
@@ -94,7 +111,7 @@ ok init --context "$cluster" --inventory "./out/$cluster/hosts.yaml" --file "./o
 ok context
 ```
 
-Confirm the active context, runtime digest and generated inventory. Stop if anything differs. Run the deployment separately. Review each plan for the management host, workload members, endpoint, audit destination and teardown policy. Approve only the intended scope.
+Confirm the active context, runtime digest and generated inventory. Stop if anything differs. Run the deployment separately. Review each plan for the management host, workload members, endpoint, audit settings and teardown policy. Approve only the intended scope.
 
 ```sh
 ok up

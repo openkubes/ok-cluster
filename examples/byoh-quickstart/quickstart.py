@@ -139,12 +139,14 @@ def load_config():
     user = data.get("ssh_user", "ubuntu")
     if not isinstance(user, str) or not re.fullmatch(r"[a-z_][a-z0-9_-]*", user):
         raise Stop("set ssh_user to a Linux account name")
-    collector = object_at(data.get("collector"), "collector", "ssh_host", "fingerprint", "path")
-    if (not all(isinstance(value, str) for value in collector.values())
-            or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}", collector.get("ssh_host") or "")
-            or not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", collector.get("fingerprint") or "")
-            or collector.get("path") != "/srv/okx-audit"):
-        raise Stop("set the Linux audit collector host, verified ED25519 fingerprint and /srv/okx-audit path")
+    collector = None
+    if "collector" in data:
+        collector = object_at(data.get("collector"), "collector", "ssh_host", "fingerprint", "path")
+        if (not all(isinstance(value, str) for value in collector.values())
+                or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}", collector.get("ssh_host") or "")
+                or not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", collector.get("fingerprint") or "")
+                or collector.get("path") != "/srv/okx-audit"):
+            raise Stop("set the Linux audit collector host, verified ED25519 fingerprint and /srv/okx-audit path")
     planes = data.get("control_plane")
     if not isinstance(planes, list):
         planes = [planes]
@@ -171,11 +173,12 @@ def load_config():
     endpoints = {endpoint for _, _, endpoint in targets}
     if len(addresses) != len(targets) or len(endpoints) != len(targets):
         raise Stop("each VM needs a distinct address and SSH endpoint")
-    if collector["ssh_host"] in addresses | endpoints:
+    if collector is not None and collector["ssh_host"] in addresses | endpoints:
         raise Stop("keep the audit collector separate from all installation hosts")
     api = data.get("api_ip", targets[1][1] if len(planes) == 1 else None)
     if len(planes) == 3 or "api_ip" in data:
-        if (not isinstance(api, str) or api in addresses | endpoints | {collector["ssh_host"]}
+        if (not isinstance(api, str) or api in addresses | endpoints
+                or (collector is not None and api == collector["ssh_host"])
                 or not any(IPv4Address(api) in IPv4Network(net)
                            for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))):
             raise Stop("set api_ip to a separate private IPv4 frontend")
@@ -384,7 +387,9 @@ def render(cluster, hosts, api, collector):
     data = {"format": "ok-installation/v1", "name": cluster,
             "management": {"ssh_host": management["endpoint"], "api_address": management["address"],
                            "fingerprint": management["fingerprint"]},
-            "collector": collector, "destroy_without_backup": True}
+            "destroy_without_backup": True}
+    if collector is not None:
+        data["collector"] = collector
     inventory = {"hosts": {}, "workloads": {cluster: {}},
                  "listeners": {cluster: [{"host": api, "port": 6443}]}}
     for host in hosts[1:]:
@@ -451,7 +456,7 @@ def main(target):
         raise Stop("Python 3.9 or later is required for the local checks")
     cluster, user, targets, api, collector = load_config()
     hosts = discover(user, targets, target == "discover" and sys.stdin.isatty())
-    if collector["fingerprint"] in {host["fingerprint"] for host in hosts}:
+    if collector is not None and collector["fingerprint"] in {host["fingerprint"] for host in hosts}:
         raise Stop("the audit collector must have its own host identity")
     if target == "discover":
         return
