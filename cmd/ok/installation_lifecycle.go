@@ -33,7 +33,7 @@ func newInstallationDriver(ctx context.Context, name, path string, p installatio
 	flags.workspace, flags.release, flags.dev = dir, p.Release, p.DevelopmentRuntime
 	start := func(launch installerrelease.Launch, dir string, stdin io.Reader, stdout, stderr io.Writer) error {
 		cmd := exec.CommandContext(ctx, launch.Path, launch.Args...)
-		configureGuidedLifecycleProcess(cmd)
+		configureGuidedLifecycleProcess(cmd, name == "up" || name == "cluster add")
 		cmd.Env, cmd.Dir, cmd.Stdin, cmd.Stdout, cmd.Stderr = launch.Env, dir, stdin, stdout, stderr
 		return cmd.Run()
 	}
