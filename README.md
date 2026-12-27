@@ -37,9 +37,10 @@ is not qualified. Reference: [BYOH installation](docs/byoh-installation.md) ·
 
 [![OpenKubes Platform Console: clusters view](docs/images/openkubes-console.png)](https://github.com/openkubes/ok-console)
 
-The [OpenKubes Platform Console](https://github.com/openkubes/ok-console) is a
-web interface for fleet observations, evidence and cluster access. It is in
-development; see its repository for release and acceptance status.
+The [OpenKubes Platform Console](https://github.com/openkubes/ok-console) is the
+evidence-backed web interface for fleet observations and cluster access. See its
+[releases](https://github.com/openkubes/ok-console/releases/latest) for the
+current version and its qualified scope.
 
 ## Upgrading monitoring storage
 
