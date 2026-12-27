@@ -1,0 +1,89 @@
+#!/bin/sh
+# Tests for the get.openkubes.ai installer candidate.
+#
+#   sh installer/test.sh                  worker routes and offline installer checks
+#   OK_TEST_MIRROR=/path sh installer/test.sh
+#                                         also end-to-end installs from a local release mirror
+#                                         (<mirror>/v1.2.4/install-ok.sh, <mirror>/v1.2.4/ok-v1.2.4-<platform>.tar.gz,
+#                                          optional <mirror>/v1.2.3/ok-v1.2.3-<platform>.tar.gz for the upgrade test)
+# Run as a normal user. Every case uses its own temporary HOME and a timeout.
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+pass=0 fail=0
+ok() { pass=$((pass + 1)); echo "ok   $*"; }
+no() { fail=$((fail + 1)); echo "FAIL $*"; }
+check() { name=$1; shift; if "$@"; then ok "$name"; else no "$name"; fi; }
+
+# 1. Worker: existing endpoints unchanged, /ok-cli added.
+node "$here/build-worker.mjs" >/dev/null || { echo "FAIL worker build"; exit 1; }
+node --input-type=module -e '
+import worker from "'"$here"'/dist/worker.js";
+import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+const sha = b => createHash("sha256").update(b).digest("hex");
+const call = (m, p) => worker.fetch(new Request("https://get.openkubes.ai" + p, { method: m }));
+const r1 = await call("GET", "/"), b1 = Buffer.from(await r1.arrayBuffer());
+const r2 = await call("GET", "/ok-cli"), b2 = await r2.text();
+const checks = {
+  "GET / unchanged (live sha256 f75895f9...)": r1.status === 200 && sha(b1) === "f75895f9eee69b97ca4930286fcd6a6cdb9ddf23b1f26e1751e3d1627044de75",
+  "GET / headers unchanged": r1.headers.get("content-type") === "text/x-shellscript; charset=utf-8" && r1.headers.get("cache-control") === "public, max-age=300" && r1.headers.get("x-content-type-options") === "nosniff",
+  "GET /?query still served": (await call("GET", "/?x=1")).status === 200,
+  "GET /ok-cli serves installer/ok-cli.sh": r2.status === 200 && b2 === readFileSync("'"$here"'/ok-cli.sh", "utf8"),
+  "HEAD / stays 404": (await call("HEAD", "/")).status === 404,
+  "POST /ok-cli is 404": (await call("POST", "/ok-cli")).status === 404,
+  "unknown path is 404 Not found": (await (await call("GET", "/ok-console")).text()) === "Not found",
+};
+for (const [k, v] of Object.entries(checks)) console.log((v ? "ok   " : "FAIL ") + k);
+' > "${TMPDIR:-/tmp}/okcli-worker.$$" 2>&1
+while IFS= read -r line; do case "$line" in "ok   "*) pass=$((pass + 1)) ;; *) fail=$((fail + 1)) ;; esac; echo "$line"; done < "${TMPDIR:-/tmp}/okcli-worker.$$"
+rm -f "${TMPDIR:-/tmp}/okcli-worker.$$"
+
+# 2. Installer behaviour without network.
+check "shell syntax" sh -n "$here/ok-cli.sh"
+out=$(sh -c 'sh "$1" --version v9.9.9 2>&1; echo "parent continues"' _ "$here/ok-cli.sh")
+check "unpinned version stops with guidance" sh -c 'case "$1" in *"not pinned"*"Homebrew"*) exit 0;; esac; exit 1' _ "$out"
+check "a STOP never ends the calling shell" sh -c 'case "$1" in *"parent continues"*) exit 0;; esac; exit 1' _ "$out"
+out=$(sh -c 'cat "$1" | sh -s -- --bogus 2>&1; echo "parent continues"' _ "$here/ok-cli.sh")
+check "piped run: bad argument stops, caller continues" sh -c 'case "$1" in *"unknown argument"*"parent continues"*) exit 0;; esac; exit 1' _ "$out"
+out=$(OK_RELEASE_BASE=http://example.invalid sh "$here/ok-cli.sh" 2>&1)
+check "plain http mirrors are refused" sh -c 'case "$1" in *"must start with https:// or file://"*) exit 0;; esac; exit 1' _ "$out"
+check "--help works" sh -c 'sh "$1" --help >/dev/null' _ "$here/ok-cli.sh"
+
+# 3. End-to-end from a local mirror of the official release assets.
+if [ -n "${OK_TEST_MIRROR:-}" ]; then
+  case "$(uname -s)-$(uname -m)" in Linux-x86_64) platform=linux-amd64 ;; Linux-aarch64) platform=linux-arm64 ;; Darwin-arm64) platform=darwin-arm64 ;; Darwin-x86_64) platform=darwin-amd64 ;; esac
+  run() { home=$1; shift; HOME=$home PATH="$home/.local/bin:/usr/bin:/bin:/usr/local/bin" OK_RELEASE_BASE="file://$OK_TEST_MIRROR" timeout 300 sh "$here/ok-cli.sh" "$@"; }
+  quiet() { run "$@" >/dev/null 2>&1; }
+  h=$(mktemp -d)
+  check "fresh install succeeds" quiet "$h"
+  check "ok version is v1.2.4" sh -c '[ "$("$1/.local/bin/ok" version)" = "v1.2.4 1f38b2da92275930a4aea453ae4cfb96a0e95d36" ]' _ "$h"
+  check "installed for the user, no root" sh -c '[ "$(stat -c %U "$1/.local/share/ok" 2>/dev/null || stat -f %Su "$1/.local/share/ok")" = "$(id -un)" ]' _ "$h"
+  check "repeat run is idempotent" sh -c 'run_out=$(HOME=$1 OK_RELEASE_BASE="file://$2" timeout 300 sh "$3" 2>&1); case "$run_out" in *"Already installed and verified"*"Already active"*) exit 0;; esac; exit 1' _ "$h" "$OK_TEST_MIRROR" "$here/ok-cli.sh"
+  rm -rf "$h"
+
+  t=$(mktemp -d); mkdir -p "$t/v1.2.4"; cp "$OK_TEST_MIRROR/v1.2.4/install-ok.sh" "$t/v1.2.4/"
+  cp "$OK_TEST_MIRROR/v1.2.4/ok-v1.2.4-$platform.tar.gz" "$t/v1.2.4/"; printf 'x' >> "$t/v1.2.4/ok-v1.2.4-$platform.tar.gz"
+  h=$(mktemp -d)
+  out=$(HOME=$h OK_RELEASE_BASE="file://$t" timeout 300 sh "$here/ok-cli.sh" 2>&1)
+  check "tampered archive stops before install" sh -c 'case "$1" in *"does not match its expected SHA-256"*) exit 0;; esac; exit 1' _ "$out"
+  check "tampered archive installs nothing" test ! -e "$h/.local"
+  cp "$OK_TEST_MIRROR/v1.2.4/ok-v1.2.4-$platform.tar.gz" "$t/v1.2.4/"; printf '\n' >> "$t/v1.2.4/install-ok.sh"
+  out=$(HOME=$h OK_RELEASE_BASE="file://$t" timeout 300 sh "$here/ok-cli.sh" 2>&1)
+  check "tampered install-ok.sh stops" sh -c 'case "$1" in *"install-ok.sh does not match"*) exit 0;; esac; exit 1' _ "$out"
+  rm -rf "$t" "$h"
+
+  if [ -f "$OK_TEST_MIRROR/v1.2.3/ok-v1.2.3-$platform.tar.gz" ] && [ "$platform" = linux-amd64 ]; then
+    h=$(mktemp -d)
+    check "explicit unpinned version with --sha256" quiet "$h" --version v1.2.3 --sha256 e4e8a27a55ccdc3ed18456ef8417f1cc274d74a760c1d6ef891c522e9963d0fc
+    mkdir -p "$h/.config/ok/installations/demo"; echo '{"keep":"me"}' > "$h/.config/ok/installations/demo/installation.json"
+    before=$(find "$h/.config" -type f -exec cat {} + | cksum)
+    out=$(run "$h" 2>&1)
+    check "upgrade switches the managed link to v1.2.4" sh -c '[ "$("$1/.local/bin/ok" version | cut -d" " -f1)" = v1.2.4 ]' _ "$h"
+    check "upgrade keeps the previous bundle" test -d "$h/.local/share/ok/ok-v1.2.3-$platform"
+    check "upgrade leaves installation contexts untouched" sh -c '[ "$(find "$1/.config" -type f -exec cat {} + | cksum)" = "$2" ]' _ "$h" "$before"
+    rm -rf "$h"
+  fi
+fi
+
+echo "installer tests: $pass passed, $fail failed"
+[ "$fail" -eq 0 ]
