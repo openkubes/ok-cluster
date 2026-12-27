@@ -33,7 +33,7 @@ func newInstallationDriver(ctx context.Context, name, path string, p installatio
 	flags.workspace, flags.release, flags.dev = dir, p.Release, p.DevelopmentRuntime
 	start := func(launch installerrelease.Launch, dir string, stdin io.Reader, stdout, stderr io.Writer) error {
 		cmd := exec.CommandContext(ctx, launch.Path, launch.Args...)
-		configureGuidedLifecycleProcess(cmd)
+		configureGuidedLifecycleProcess(cmd, name == "up" || name == "cluster add")
 		cmd.Env, cmd.Dir, cmd.Stdin, cmd.Stdout, cmd.Stderr = launch.Env, dir, stdin, stdout, stderr
 		return cmd.Run()
 	}
@@ -189,6 +189,16 @@ func (d *installationDriver) step(dir, name, label string, quiet bool, args ...s
 			return nil, d.run.stop(errors.New("the approved installation inputs or runtime changed"))
 		}
 		launch.Env = append(launch.Env, guidedConfirmationEnv+"="+guidedConfirmation)
+	}
+	if target == "destroy-from-release" && d.run.guided == nil {
+		if d.handoff == "" || launchRuntime(launch.Env).IndexDigest != d.handoff || dir != d.workload {
+			return nil, d.run.stop(errors.New("recovery handoff differs from the verified workload or runtime"))
+		}
+		// Keep the ordinary named-workload prompt. Never authorize management teardown.
+		launch.Env = append(launch.Env, guidedConfirmationEnv+"=interrupted-workload/v1")
+		original := d.run.release
+		d.run.release = d.handoff
+		defer func() { d.run.release = original }()
 	}
 	guided := d.run.guided
 	next := -1

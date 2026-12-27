@@ -28,6 +28,7 @@ try:
     Path("started").touch()
     time.sleep(30)
 except KeyboardInterrupt:
+    time.sleep(11)  # exercise cleanup beyond the former 10-second cutoff
     Path("result.json").write_text('{"outcome":"interrupted"}')
     raise SystemExit(130)
 `
@@ -38,11 +39,11 @@ except KeyboardInterrupt:
 	if err := os.WriteFile(filepath.Join(dir, "Makefile"), []byte(rule), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, makePath, "up")
 	cmd.Dir = dir
-	configureGuidedLifecycleProcess(cmd)
+	configureGuidedLifecycleProcess(cmd, true)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}

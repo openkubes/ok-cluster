@@ -41,7 +41,7 @@ func configureClusterProvisionProcess(command *exec.Cmd) {
 
 // Give the recipe's engine a bounded interval to close its guards and write
 // its own terminal lifecycle result before forcing the process group down.
-func configureGuidedLifecycleProcess(command *exec.Cmd) {
+func configureGuidedLifecycleProcess(command *exec.Cmd, provisioning bool) {
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	command.WaitDelay = 2 * time.Second
 	command.Cancel = func() error {
@@ -52,7 +52,13 @@ func configureGuidedLifecycleProcess(command *exec.Cmd) {
 		if err := syscall.Kill(group, syscall.SIGINT); err != nil && !errors.Is(err, syscall.ESRCH) {
 			return err
 		}
-		deadline := time.Now().Add(10 * time.Second)
+		grace := 10 * time.Second
+		if provisioning {
+			// The grant supervisor has a 180s bounded join. Keep the recipe
+			// alive for the subsequent Role fence and denial audit as well.
+			grace = 4 * time.Minute
+		}
+		deadline := time.Now().Add(grace)
 		for time.Now().Before(deadline) {
 			err := syscall.Kill(group, 0)
 			if errors.Is(err, syscall.ESRCH) {
