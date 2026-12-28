@@ -42,19 +42,13 @@ Root and sudo are refused. Every error ends the script only, never the calling s
 
 `get.openkubes.ai` is already a custom domain of the Cloudflare Worker `openkubes-installer`. No new domain, Worker or DNS record is needed.
 
-Live behaviour on 27 December 2026: `GET /` serves the Console Community Preview script (sha256 `f75895f9…`); every other method or path returns 404 `Not found`.
+The deployed Worker serves `GET /` by fetching the Console Community Preview script from the commit-pinned path `openkubes/ok-console@9030a5f…/scripts/install-community-preview.sh` (sha256 `f75895f9…`). Every other method or path returns 404 `Not found`.
 
-`installer/build-worker.mjs` builds `installer/dist/worker.js` with:
-
-- `GET /`: unchanged, byte for byte (`installer/root-console-preview.sh`, same headers).
-- `GET /ok-cli`: `installer/ok-cli.sh`, `text/x-shellscript`, `max-age=300`, `nosniff`.
-- Everything else: unchanged 404.
-
-The Worker's current source is not in a repository. Before deploying, compare it with this candidate in the Cloudflare dashboard. If it does more than the behaviour observed above, add only the `/ok-cli` route to the existing source instead.
+`installer/worker.js` keeps that code path unchanged and adds one route. `GET /ok-cli` fetches `installer/ok-cli.sh` from a commit-pinned ok-cluster path and serves it only if it matches the SHA-256 pinned in the Worker; otherwise it returns 502. The Worker source is now kept in this repository.
 
 ## Release process
 
-For each release, add the CLI archive, BYOH package and `install-ok.sh` checksums to `pinned()`, set `DEFAULT_VERSION`, run the tests, rebuild the Worker and deploy it after approval. Rollback: redeploy the previous Worker version in Cloudflare.
+For each release, add the CLI archive, BYOH package and `install-ok.sh` checksums to `pinned()`, set `DEFAULT_VERSION` and run the tests. Then set the Worker's `/ok-cli` commit and SHA-256 to the merged `installer/ok-cli.sh` and deploy it after approval. Rollback: redeploy the previous Worker version in Cloudflare.
 
 ## Console
 
@@ -67,8 +61,8 @@ sh installer/test.sh
 OK_TEST_MIRROR=/path/to/mirror sh installer/test.sh
 ```
 
-Covered (38 cases, run as a normal user against a mirror of the official v1.2.4 and v1.2.3 assets):
-- Worker routes.
+Covered (42 cases, run as a normal user against a mirror of the official v1.2.4 and v1.2.3 assets):
+- Worker routes against a simulated upstream: `/` unchanged, `/ok-cli` hash-checked, 502 for a changed or missing upstream.
 - Piped and direct error handling, and http refusal.
 - Default install with workspace contents, CLI version and runtime verification.
 - Workspace reuse that keeps the user's `hosts.yaml`, refusal of a foreign directory, and a second workspace with `--dir`.
