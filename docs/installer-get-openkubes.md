@@ -40,19 +40,22 @@ Root and sudo are refused. Every error ends the script only, never the calling s
 
 ## Endpoint
 
-`get.openkubes.ai` is already a custom domain of the Cloudflare Worker `openkubes-installer`. No new domain, Worker or DNS record is needed.
+`get.openkubes.ai` is a custom domain of the Cloudflare Worker `openkubes-installer`; its source is `installer/worker.js`.
 
-The deployed Worker serves `GET /` by fetching the Console Community Preview script from the commit-pinned path `openkubes/ok-console@9030a5f…/scripts/install-community-preview.sh` (sha256 `f75895f9…`). Every other method or path returns 404 `Not found`.
+- `GET /ok-cli`: `installer/ok-cli.sh` from a commit on ok-cluster `main`.
+- `GET /ok-console`: `installer/ok-console.sh` from a commit on ok-console `main`, which installs the Console on a local kind cluster with the official Helm chart.
+- `GET /`: the same as `/ok-console`. It replaced the earlier Docker-based Community Preview script.
+- Every other method or path: 404 `Not found`.
 
-`installer/worker.js` keeps that code path unchanged and adds one route. `GET /ok-cli` fetches `installer/ok-cli.sh` from a commit-pinned ok-cluster path and serves it only if it matches the SHA-256 pinned in the Worker; otherwise it returns 502. The Worker source is now kept in this repository.
+Each script is pinned to a commit on `main` and is served only if it matches the SHA-256 pinned in the Worker; otherwise the Worker returns 502. A change to a script goes live only through a reviewed Worker update.
 
 ## Release process
 
-For each release, add the CLI archive, BYOH package and `install-ok.sh` checksums to `pinned()`, set `DEFAULT_VERSION` and run the tests. Then set the Worker's `/ok-cli` commit and SHA-256 to the merged `installer/ok-cli.sh` and deploy it after approval. Rollback: redeploy the previous Worker version in Cloudflare.
+For each release, add the CLI archive, BYOH package and `install-ok.sh` checksums to `pinned()`, set `DEFAULT_VERSION` and run the tests. Then set the Worker's commit and SHA-256 for the changed script to its merge commit on `main` and deploy it after approval. Rollback: redeploy the previous Worker version in Cloudflare.
 
 ## Console
 
-Helm remains the preferred Console installation method. This candidate adds no Console workflow. It keeps the existing `/` Community Preview script unchanged, which is pinned to `community-preview-2026-10-24` and Docker-based. Retiring it is a separate founder decision.
+Helm remains the Console installation method. `get.openkubes.ai/ok-console` only wraps the chart README's Helm command for a local kind trial, and its script lives in the ok-console repository. For existing clusters, use the Helm command directly.
 
 ## Tests
 

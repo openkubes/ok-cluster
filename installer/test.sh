@@ -15,42 +15,43 @@ ok() { pass=$((pass + 1)); echo "ok   $*"; }
 no() { fail=$((fail + 1)); echo "FAIL $*"; }
 check() { name=$1; shift; if "$@"; then ok "$name"; else no "$name"; fi; }
 
-# 1. Worker: existing endpoint unchanged, /ok-cli added and hash-checked (upstream simulated).
+# 1. Worker: routes pinned to main commits, each served only with its pinned SHA-256 (upstream simulated).
 node --input-type=module -e '
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 const here = "'"$here"'";
 const sha = b => createHash("sha256").update(b).digest("hex");
-const console_ = readFileSync(here + "/testdata/console-preview-9030a5f.sh");
 const okcli = readFileSync(here + "/ok-cli.sh");
-const okconsole = readFileSync(here + "/testdata/ok-console-87e2332.sh");
+const okconsole = readFileSync(here + "/testdata/ok-console-8e2b699.sh");
 let upstream = {};
 globalThis.fetch = async u => upstream[u] ? new Response(upstream[u]) : new Response("nope", { status: 404 });
 const { default: worker } = await import(here + "/worker.js");
 const src = readFileSync(here + "/worker.js", "utf8");
 const urls = [...src.matchAll(/url: ("[^"]+"(?:\s*\+\s*"[^"]+")*)/g)].map(m => eval(m[1]));
-upstream = { [urls[0]]: console_, [urls[1]]: okcli, [urls[2]]: okconsole };
+const cliUrl = urls.find(u => u.includes("/ok-cluster/")), consoleUrl = urls.find(u => u.includes("/ok-console/"));
+upstream = { [cliUrl]: okcli, [consoleUrl]: okconsole };
 const call = (m, p) => worker.fetch(new Request("https://get.openkubes.ai" + p, { method: m }));
-const r1 = await call("GET", "/"), b1 = Buffer.from(await r1.arrayBuffer());
-const r2 = await call("GET", "/ok-cli"), b2 = Buffer.from(await r2.arrayBuffer());
+const body = async r => Buffer.from(await r.arrayBuffer());
+const r1 = await call("GET", "/ok-cli"), r2 = await call("GET", "/ok-console"), r3 = await call("GET", "/");
 const checks = {
-  "worker pins the deployed Console script commit": urls[0].includes("/ok-console/9030a5f954cef63f810797fdeb9b020374a6182b/scripts/install-community-preview.sh"),
-  "GET / unchanged (live sha256 f75895f9...)": r1.status === 200 && sha(b1) === "f75895f9eee69b97ca4930286fcd6a6cdb9ddf23b1f26e1751e3d1627044de75",
-  "GET / headers unchanged": r1.headers.get("content-type") === "text/x-shellscript; charset=utf-8" && r1.headers.get("cache-control") === "public, max-age=300" && r1.headers.get("x-content-type-options") === "nosniff",
-  "GET /?query still served": (await call("GET", "/?x=1")).status === 200,
+  "ok-cli pinned to ok-cluster main commit f6548c6": cliUrl.includes("/ok-cluster/f6548c6cc6e056378624d8cea679d5e0d3924c4c/installer/ok-cli.sh"),
+  "ok-console pinned to ok-console main commit 8e2b699": consoleUrl.includes("/ok-console/8e2b699a6eb0d9f0db824410f243fa70c727159f/installer/ok-console.sh"),
   "worker pin equals installer/ok-cli.sh": src.includes(sha(okcli)),
-  "GET /ok-cli serves installer/ok-cli.sh": r2.status === 200 && b2.equals(okcli),
-  "GET /ok-console serves the pinned ok-console installer": (await (async r => r.status === 200 && Buffer.from(await r.arrayBuffer()).equals(okconsole))(await call("GET", "/ok-console"))) && src.includes(sha(okconsole)) && urls[2].includes("/ok-console/87e233228d25f25d708f7bbf8c062d49302f44fe/installer/ok-console.sh"),
+  "GET /ok-cli serves installer/ok-cli.sh": r1.status === 200 && (await body(r1)).equals(okcli),
+  "GET /ok-console serves the pinned Console installer": r2.status === 200 && (await body(r2)).equals(okconsole) && src.includes(sha(okconsole)),
+  "GET / serves the same as /ok-console": r3.status === 200 && (await body(r3)).equals(okconsole),
+  "headers: shell script, 5 min cache, nosniff": r1.headers.get("content-type") === "text/x-shellscript; charset=utf-8" && r1.headers.get("cache-control") === "public, max-age=300" && r1.headers.get("x-content-type-options") === "nosniff",
+  "GET /?query still served": (await call("GET", "/?x=1")).status === 200,
   "HEAD / stays 404": (await call("HEAD", "/")).status === 404,
   "POST /ok-cli is 404": (await call("POST", "/ok-cli")).status === 404,
   "unknown path is 404 Not found": (await (await call("GET", "/console")).text()) === "Not found",
 };
-upstream[urls[1]] = Buffer.concat([okcli, Buffer.from("\n")]);
+upstream[cliUrl] = Buffer.concat([okcli, Buffer.from("\n")]);
 checks["changed upstream /ok-cli is refused (502)"] = (await call("GET", "/ok-cli")).status === 502;
-upstream[urls[2]] = Buffer.concat([okconsole, Buffer.from("#")]);
+upstream[consoleUrl] = Buffer.concat([okconsole, Buffer.from("#")]);
 checks["changed upstream /ok-console is refused (502)"] = (await call("GET", "/ok-console")).status === 502;
-delete upstream[urls[0]];
-checks["missing upstream / gives 502 as before"] = (await call("GET", "/")).status === 502;
+delete upstream[consoleUrl];
+checks["missing upstream gives 502"] = (await call("GET", "/")).status === 502;
 for (const [k, v] of Object.entries(checks)) console.log((v ? "ok   " : "FAIL ") + k);
 ' > "${TMPDIR:-/tmp}/okcli-worker.$$" 2>&1
 while IFS= read -r line; do case "$line" in "ok   "*) pass=$((pass + 1)) ;; *) fail=$((fail + 1)) ;; esac; echo "$line"; done < "${TMPDIR:-/tmp}/okcli-worker.$$"
