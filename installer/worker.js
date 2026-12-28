@@ -20,9 +20,9 @@ const ROUTES = {
   },
   "/ok-console": {
     url: "https://raw.githubusercontent.com/openkubes/ok-console/" +
-      "4e516230543e31ece7cac917212eebf8264691b0/" +
+      "87e233228d25f25d708f7bbf8c062d49302f44fe/" +
       "installer/ok-console.sh",
-    sha256: "d8bc7a6e69ed79bbfcf7672e1305365e0236b1104c0a7b6ec972255ce0d0d187",
+    sha256: "b8d58ebf15bb125b0ca929fdd1c77bf865f801f4248dc5d32b647220dbb7a18c",
   },
 };
 

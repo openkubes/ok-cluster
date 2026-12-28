@@ -82,7 +82,7 @@ main() {
 
   say "Installing OpenKubes Console $version with Helm (takes a few minutes)"
   helm upgrade --install "$RELEASE" "$CHART" --version "$version" \
-    --namespace "$NAMESPACE" --create-namespace --wait --timeout 10m --kubeconfig "$config" ||
+    --namespace "$NAMESPACE" --create-namespace --wait --timeout 10m --kubeconfig "$config" >/dev/null ||
     stop "helm could not install the Console. Check: kubectl --kubeconfig $config -n $NAMESPACE get pods"
   k -n "$NAMESPACE" rollout status "deploy/$RELEASE-console" --timeout=5m >/dev/null ||
     stop "the Console did not become ready. Check: kubectl --kubeconfig $config -n $NAMESPACE get pods"
@@ -102,6 +102,10 @@ OpenKubes Console $version is running in the kind cluster $cluster.
    and enter it with the username and password you choose:
 
      kubectl --kubeconfig $config -n $NAMESPACE exec deploy/$RELEASE-console -- /nodejs/bin/node bff/cli/setupCode.mjs
+
+Optional: trust the chart's CA instead of accepting the warning:
+
+     kubectl --kubeconfig $config -n $NAMESPACE get secret $RELEASE-tls -o jsonpath='{.data.ca\\.crt}' | base64 -d > openkubes-console-ca.crt
 
 Remove everything again: kind delete cluster --name $cluster
 Chart documentation: https://github.com/openkubes/ok-console/tree/main/deploy/helm/openkubes-console

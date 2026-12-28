@@ -23,7 +23,7 @@ const here = "'"$here"'";
 const sha = b => createHash("sha256").update(b).digest("hex");
 const console_ = readFileSync(here + "/testdata/console-preview-9030a5f.sh");
 const okcli = readFileSync(here + "/ok-cli.sh");
-const okconsole = readFileSync(here + "/testdata/ok-console-4e51623.sh");
+const okconsole = readFileSync(here + "/testdata/ok-console-87e2332.sh");
 let upstream = {};
 globalThis.fetch = async u => upstream[u] ? new Response(upstream[u]) : new Response("nope", { status: 404 });
 const { default: worker } = await import(here + "/worker.js");
@@ -40,7 +40,7 @@ const checks = {
   "GET /?query still served": (await call("GET", "/?x=1")).status === 200,
   "worker pin equals installer/ok-cli.sh": src.includes(sha(okcli)),
   "GET /ok-cli serves installer/ok-cli.sh": r2.status === 200 && b2.equals(okcli),
-  "GET /ok-console serves the pinned ok-console installer": (await (async r => r.status === 200 && Buffer.from(await r.arrayBuffer()).equals(okconsole))(await call("GET", "/ok-console"))) && src.includes(sha(okconsole)) && urls[2].includes("/ok-console/4e516230543e31ece7cac917212eebf8264691b0/installer/ok-console.sh"),
+  "GET /ok-console serves the pinned ok-console installer": (await (async r => r.status === 200 && Buffer.from(await r.arrayBuffer()).equals(okconsole))(await call("GET", "/ok-console"))) && src.includes(sha(okconsole)) && urls[2].includes("/ok-console/87e233228d25f25d708f7bbf8c062d49302f44fe/installer/ok-console.sh"),
   "HEAD / stays 404": (await call("HEAD", "/")).status === 404,
   "POST /ok-cli is 404": (await call("POST", "/ok-cli")).status === 404,
   "unknown path is 404 Not found": (await (await call("GET", "/console")).text()) === "Not found",
