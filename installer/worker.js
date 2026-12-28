@@ -1,29 +1,30 @@
 // openkubes-installer Worker for get.openkubes.ai.
-//   GET /        Console Community Preview script (unchanged from the deployed Worker)
-//   GET /ok-cli  OpenKubes installer, served only if it matches its pinned SHA-256
-//   GET /ok-console  Console on a local kind cluster via the official Helm chart (pinned SHA-256)
+//   GET /ok-cli      OpenKubes installer: ok CLI, signed BYOH runtime and workspace
+//   GET /ok-console  OpenKubes Console on a local kind cluster via the official Helm chart
+//   GET /            same as /ok-console
 //   anything else: 404 "Not found"
-// Both scripts come from commit-pinned GitHub paths, so a deployment never changes
-// what is served unless this file changes.
+// Each script comes from a commit-pinned path on main and is served only if it
+// matches its pinned SHA-256, so a deployment never changes what is served unless
+// this file changes.
+
+const OK_CLI = {
+  url: "https://raw.githubusercontent.com/openkubes/ok-cluster/" +
+    "f6548c6cc6e056378624d8cea679d5e0d3924c4c/" +
+    "installer/ok-cli.sh",
+  sha256: "aa614cd4590bd0a5936ef063e52dc95471b057c7905a0335907190f21eb5ac02",
+};
+
+const OK_CONSOLE = {
+  url: "https://raw.githubusercontent.com/openkubes/ok-console/" +
+    "8e2b699a6eb0d9f0db824410f243fa70c727159f/" +
+    "installer/ok-console.sh",
+  sha256: "b8d58ebf15bb125b0ca929fdd1c77bf865f801f4248dc5d32b647220dbb7a18c",
+};
 
 const ROUTES = {
-  "/": {
-    url: "https://raw.githubusercontent.com/openkubes/ok-console/" +
-      "9030a5f954cef63f810797fdeb9b020374a6182b/" +
-      "scripts/install-community-preview.sh",
-  },
-  "/ok-cli": {
-    url: "https://raw.githubusercontent.com/openkubes/ok-cluster/" +
-      "1e30095b679fc679b8f9b47c47d251e38cac1e09/" +
-      "installer/ok-cli.sh",
-    sha256: "aa614cd4590bd0a5936ef063e52dc95471b057c7905a0335907190f21eb5ac02",
-  },
-  "/ok-console": {
-    url: "https://raw.githubusercontent.com/openkubes/ok-console/" +
-      "87e233228d25f25d708f7bbf8c062d49302f44fe/" +
-      "installer/ok-console.sh",
-    sha256: "b8d58ebf15bb125b0ca929fdd1c77bf865f801f4248dc5d32b647220dbb7a18c",
-  },
+  "/": OK_CONSOLE,
+  "/ok-cli": OK_CLI,
+  "/ok-console": OK_CONSOLE,
 };
 
 const HEADERS = {
@@ -48,15 +49,9 @@ export default {
 
     try {
       const response = await fetch(route.url);
-
       if (!response.ok) {
         return new Response("Installer unavailable", { status: 502 });
       }
-
-      if (!route.sha256) {
-        return new Response(response.body, { status: 200, headers: HEADERS });
-      }
-
       const body = await response.arrayBuffer();
       if ((await sha256Hex(body)) !== route.sha256) {
         return new Response("Installer unavailable", { status: 502 });
