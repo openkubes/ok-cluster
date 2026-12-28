@@ -10,20 +10,29 @@ provision, upgrade, and tear down protected clusters on your own hosts (BYOH).
 [Latest release](https://github.com/openkubes/ok-cluster/releases/latest) ·
 [Report an issue](https://github.com/openkubes/ok-cluster/issues)
 
-## Install the CLI
+## Install
+
+```bash
+curl -fsSL https://get.openkubes.ai/ok-cli | sh
+```
+
+This installs the `ok` CLI, the signed BYOH runtime and a ready workspace in
+`~/openkubes/byoh-<version>` with the host tools and the `hosts.yaml` template, on
+Linux amd64/arm64 or Apple Silicon. Run it as your normal user. Options:
+`sh -s -- --version vX.Y.Z`, `--dir PATH` or `--cli-only`. To inspect the script
+first, download it with `curl -fsSLo ok-cli.sh https://get.openkubes.ai/ok-cli`.
+
+The CLI alone is also available with Homebrew on macOS and Linux:
 
 ```bash
 brew tap openkubes/tap
 brew update
 brew trust openkubes/tap  # Homebrew 7+
 brew install openkubes/tap/ok
-ok version
 ```
 
-The `ok` CLI supports macOS and Linux on arm64 and amd64. The separately signed
-BYOH runtime supports macOS arm64 and Linux arm64 and amd64. Workload nodes are
-prepared Linux hosts. Direct downloads, `install-ok.sh` and SHA-256 checksums are
-attached to each [release](https://github.com/openkubes/ok-cluster/releases/latest).
+Release archives and SHA-256 checksums are attached to each
+[release](https://github.com/openkubes/ok-cluster/releases/latest).
 
 ## Learn and operate
 
