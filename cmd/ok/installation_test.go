@@ -352,111 +352,168 @@ func TestInstallationWizardAndPrivateConfiguration(t *testing.T) {
 }
 
 func TestInstallationOrchestratesExistingTargets(t *testing.T) {
-	p := testInstallationProfile()
-	p.Release = installByohRelease(t, true, lifecycle.EngineMarkerFile, "oklab/lib/installation.py")
-	stateRoot, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("XDG_STATE_HOME", stateRoot)
-	path, err := installationProfilePath()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := prepareInstallationDirectory(filepath.Dir(path), ""); err != nil {
-		t.Fatal(err)
-	}
-	if err := publishInstallation(path, p); err != nil {
-		t.Fatal(err)
-	}
-	(&fakeTerminal{answers: []string{"ok\n"}}).install(t)
-	var out bytes.Buffer
-	driver, err := newInstallationDriver(context.Background(), "up", path, p, byohFlags{}, strings.NewReader(""), &out, &out)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer driver.run.close()
-	observed := lifecycle.InstallationInfo{Management: "absent", Workload: "absent"}
-	var launches, relays []string
-	fake := fakeEngine(t, nil, &launches, &relays, map[string]engineScript{
-		"init": func(e *engineRun) error {
-			dir := strings.TrimPrefix(e.args[2], "WORKSPACE=")
-			if dir == driver.management {
-				observed.Management = "configured"
-			} else {
-				observed.Workload = "configured"
+	for _, mode := range []struct{ name, protection, installed, reported, message, other string }{
+		{"guard", "guard", "protected", "guard", "Kubernetes is ready with Guard protection", "Protection: none."},
+		{"none", "", "ready", "none", "Kubernetes is ready without Guard protection (protection: none)", "register with Guard"},
+		// A workload of a release that protects every workload reports no mode.
+		{"legacy", "", "protected", "", "Kubernetes is ready with Guard protection", "without Guard protection"},
+	} {
+		protection, installed, reported, message, other := mode.protection, mode.installed, mode.reported, mode.message, mode.other
+		t.Run(mode.name, func(t *testing.T) {
+			p := testInstallationProfile()
+			p.Protection = protection
+			p.Release = installByohRelease(t, true, lifecycle.EngineMarkerFile, "oklab/lib/installation.py")
+			stateRoot, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
 			}
-			if err := os.Mkdir(dir, 0o700); err != nil {
-				return err
+			t.Setenv("XDG_STATE_HOME", stateRoot)
+			path, err := installationProfilePath()
+			if err != nil {
+				t.Fatal(err)
 			}
-			if err := os.Symlink(filepath.Join(installedReleaseDir(p.Release), "oklab", "Makefile"), filepath.Join(dir, "Makefile")); err != nil {
-				return err
+			if err := prepareInstallationDirectory(filepath.Dir(path), ""); err != nil {
+				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(dir, "day0.yaml"), []byte("kind: workload\n"), 0o600); err != nil {
-				return err
+			if err := publishInstallation(path, p); err != nil {
+				t.Fatal(err)
 			}
-			return e.finish("success", 0, nil)
-		},
-		"installation-info": func(e *engineRun) error {
-			if observed.Workload == "configured" {
-				raw, err := os.ReadFile(filepath.Join(driver.workload, "day0.yaml"))
-				if err != nil {
-					return err
+			(&fakeTerminal{answers: []string{"ok\n"}}).install(t)
+			var out bytes.Buffer
+			driver, err := newInstallationDriver(context.Background(), "up", path, p, byohFlags{}, strings.NewReader(""), &out, &out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer driver.run.close()
+			observed := lifecycle.InstallationInfo{Management: "absent", Workload: "absent"}
+			var launches, relays []string
+			fake := fakeEngine(t, nil, &launches, &relays, map[string]engineScript{
+				"init": func(e *engineRun) error {
+					dir := strings.TrimPrefix(e.args[2], "WORKSPACE=")
+					if dir == driver.management {
+						observed.Management = "configured"
+					} else {
+						observed.Workload = "configured"
+					}
+					if err := os.Mkdir(dir, 0o700); err != nil {
+						return err
+					}
+					if err := os.Symlink(filepath.Join(installedReleaseDir(p.Release), "oklab", "Makefile"), filepath.Join(dir, "Makefile")); err != nil {
+						return err
+					}
+					if err := os.WriteFile(filepath.Join(dir, "day0.yaml"), []byte("kind: workload\n"), 0o600); err != nil {
+						return err
+					}
+					return e.finish("success", 0, nil)
+				},
+				"installation-info": func(e *engineRun) error {
+					if observed.Workload == "configured" {
+						raw, err := os.ReadFile(filepath.Join(driver.workload, "day0.yaml"))
+						if err != nil {
+							return err
+						}
+						if strings.Contains(string(raw), "administrator:") {
+							observed.Workload = "authorized"
+						}
+					}
+					return e.finish("success", 0, map[string]any{"installation": observed})
+				},
+				"bootstrap": func(e *engineRun) error {
+					observed.Management = "ready"
+					return e.finish("success", 0, nil)
+				},
+				"installation-authority": func(e *engineRun) error {
+					observed.Authority = true
+					return e.finish("success", 0, nil)
+				},
+				"authorize": func(e *engineRun) error {
+					binding := lifecycle.Binding{Workload: p.Name, SHA256: strings.Repeat("a", 64), Day0Path: filepath.Join(driver.workload, "day0.yaml")}
+					return e.finish("success", 0, map[string]any{"administrator_binding": binding})
+				},
+				"up": func(e *engineRun) error {
+					observed.Workload, observed.Protection = installed, reported
+					return e.finish("success", 0, nil)
+				},
+				"destroy": func(e *engineRun) error {
+					switch observed.Workload {
+					case installed: // the first workload teardown is interrupted
+						observed.Workload = "tearing-down"
+						return e.finish("failed", 1, nil)
+					case "tearing-down":
+						observed.Workload = "removed"
+					default:
+						observed.Management = "removed"
+					}
+					return e.finish("success", 0, nil)
+				},
+				"recover": func(e *engineRun) error {
+					return e.finish("success", 0, nil)
+				},
+			})
+			driver.run.start = func(launch installerrelease.Launch, dir string, stdin io.Reader, stdout, stderr io.Writer) error {
+				launch.Args = append(append([]string(nil), launch.Args[:1]...), launch.Args[3:]...)
+				return fake(launch, dir, stdin, stdout, stderr)
+			}
+			check := func(action func() error, want ...string) {
+				t.Helper()
+				launches = nil
+				if err := action(); err != nil || !reflect.DeepEqual(launches, want) {
+					t.Fatalf("engine targets %v (want %v): %v\n%s", launches, want, err, &out)
 				}
-				if strings.Contains(string(raw), "administrator:") {
-					observed.Workload = "authorized"
+			}
+			check(driver.initialize, "init")
+			check(driver.up, "installation-info", "bootstrap", "hosts-plan", "hosts-prepare", "installation-authority",
+				"commission", "init", "authorize", "installation-info", "up", "installation-info")
+			if strings.Contains(out.String(), "--workspace") {
+				t.Fatal("the guided handoff asked the operator to supply an internal workspace")
+			}
+			if !strings.Contains(out.String(), message) || strings.Contains(out.String(), other) {
+				t.Fatalf("installation output does not state the actual protection (%s):\n%s", message, &out)
+			}
+			check(driver.up, "installation-info", "bootstrap", "up", "installation-info")
+			check(driver.status, "installation-info", "lifecycle-status", "lifecycle-status")
+			observed.Workload = "installing"
+			check(driver.recover, "installation-info", "up")
+			fail := func(action func() error, reason string, want ...string) {
+				t.Helper()
+				launches = nil
+				if err := action(); err == nil || !strings.Contains(err.Error(), reason) || !reflect.DeepEqual(launches, want) {
+					t.Fatalf("engine targets %v (want %v): %v\n%s", launches, want, err, &out)
 				}
 			}
-			return e.finish("success", 0, map[string]any{"installation": observed})
-		},
-		"bootstrap": func(e *engineRun) error {
-			observed.Management = "ready"
-			return e.finish("success", 0, nil)
-		},
-		"installation-authority": func(e *engineRun) error {
-			observed.Authority = true
-			return e.finish("success", 0, nil)
-		},
-		"authorize": func(e *engineRun) error {
-			binding := lifecycle.Binding{Workload: p.Name, SHA256: strings.Repeat("a", 64), Day0Path: filepath.Join(driver.workload, "day0.yaml")}
-			return e.finish("success", 0, map[string]any{"administrator_binding": binding})
-		},
-		"up": func(e *engineRun) error {
-			observed.Workload = "protected"
-			return e.finish("success", 0, nil)
-		},
-		"destroy": func(e *engineRun) error {
-			if observed.Workload == "protected" {
-				observed.Workload = "removed"
+			fail(driver.down, "", "installation-info", "destroy")
+			if reported == "none" {
+				// The engine has no recover target for protection: none; the teardown continues through ok down.
+				fail(driver.recover, "continue it with ok down", "installation-info")
 			} else {
-				observed.Management = "removed"
+				check(driver.recover, "installation-info", "recover")
 			}
-			return e.finish("success", 0, nil)
-		},
-	})
-	driver.run.start = func(launch installerrelease.Launch, dir string, stdin io.Reader, stdout, stderr io.Writer) error {
-		launch.Args = append(append([]string(nil), launch.Args[:1]...), launch.Args[3:]...)
-		return fake(launch, dir, stdin, stdout, stderr)
+			check(driver.down, "installation-info", "destroy", "destroy")
+			check(driver.down, "installation-info")
+		})
 	}
-	check := func(action func() error, want ...string) {
-		t.Helper()
-		launches = nil
-		if err := action(); err != nil || !reflect.DeepEqual(launches, want) {
-			t.Fatalf("engine targets %v (want %v): %v\n%s", launches, want, err, &out)
+}
+
+func TestInstallationProtectionChoice(t *testing.T) {
+	for _, value := range []string{"", "none", "guard"} {
+		p := testInstallationProfile()
+		p.Protection = value
+		if err := validateInstallation(p); err != nil {
+			t.Fatalf("protection %q refused: %v", value, err)
 		}
 	}
-	check(driver.initialize, "init")
-	check(driver.up, "installation-info", "bootstrap", "hosts-plan", "hosts-prepare", "installation-authority",
-		"commission", "init", "authorize", "installation-info", "up")
-	if strings.Contains(out.String(), "--workspace") {
-		t.Fatal("the guided handoff asked the operator to supply an internal workspace")
+	for _, value := range []string{"Guard", "off", " none"} {
+		p := testInstallationProfile()
+		p.Protection = value
+		if err := validateInstallation(p); err == nil {
+			t.Fatalf("protection %q accepted", value)
+		}
 	}
-	check(driver.up, "installation-info", "bootstrap", "up")
-	check(driver.status, "installation-info", "lifecycle-status", "lifecycle-status")
-	observed.Workload = "installing"
-	check(driver.recover, "installation-info", "up")
-	check(driver.down, "installation-info", "destroy", "destroy")
-	check(driver.down, "installation-info")
+	legacy := testInstallationProfile()
+	encoded, err := json.Marshal(legacy)
+	if err != nil || strings.Contains(string(encoded), "protection") {
+		t.Fatalf("a profile without the choice must encode as before: %s %v", encoded, err)
+	}
 }
 
 func TestInstallationWizardRetainsPartialInputs(t *testing.T) {

@@ -422,14 +422,26 @@ func (d *installationDriver) up() error {
 			}
 			d.run.guided.slotUID = state.SlotUID
 		}
-	case "authorized", "installing", "protected":
+	case "authorized", "installing", "protected", "ready":
 	default:
 		return d.run.stop(errors.New("the engine reported an unknown workload state"))
 	}
 	if err := d.targetStep(d.workload, "up", "Workload "+d.target); err != nil {
 		return err
 	}
-	d.report("Kubernetes is ready with Guard protection for "+d.target, map[string]string{"target": d.target})
+	state, err = d.state()
+	if err != nil {
+		return err
+	}
+	switch state.Workload {
+	case "protected":
+		d.report("Kubernetes is ready with Guard protection for "+d.target, map[string]string{"target": d.target, "protection": "guard"})
+	case "ready":
+		d.report("Kubernetes is ready without Guard protection (protection: none) for "+d.target,
+			map[string]string{"target": d.target, "protection": "none"})
+	default:
+		return d.run.stop(fmt.Errorf("the workload is %s after installation; run ok status", state.Workload))
+	}
 	return nil
 }
 
@@ -467,7 +479,7 @@ func (d *installationDriver) status() error {
 			return err
 		}
 	}
-	if state.Workload == "protected" {
+	if state.Workload == "protected" || state.Workload == "ready" {
 		if err := d.targetStep(d.workload, "lifecycle-status", "Workload live status", "INSTALLATION_PROFILE="+d.profile); err != nil {
 			return err
 		}
@@ -488,6 +500,11 @@ func (d *installationDriver) recover() error {
 	case state.Management == "bootstrapping":
 		return d.targetStep(d.management, "bootstrap", "Resume management bootstrap")
 	case state.Workload == "tearing-down":
+		if state.Protection == "none" {
+			// The engine has no recover target for protection: none (OK-272 B02). The bound teardown continues
+			// only through ok down, which asks for approval again.
+			return d.run.stop(errors.New("this protection: none workload has an interrupted teardown; continue it with ok down"))
+		}
 		return d.targetStep(d.workload, "recover", "Recover workload teardown")
 	case state.Workload == "installing":
 		return d.targetStep(d.workload, "up", "Resume workload installation")
@@ -519,7 +536,7 @@ func (d *installationDriver) down() error {
 		return d.run.stop(errors.New("management bootstrap may still be open; run ok recover before teardown"))
 	case "ready":
 		switch state.Workload {
-		case "protected", "tearing-down":
+		case "protected", "ready", "tearing-down":
 			if d.run.dev == "" && state.ConfirmationPlan == guidedConfirmation {
 				if err := d.targetStep(d.management, "lifecycle-status", "Verify management identity before teardown"); err != nil {
 					return err

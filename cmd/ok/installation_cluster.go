@@ -380,7 +380,7 @@ func (d *installationDriver) addWorkload() error {
 		return err
 	}
 	switch state.Workload {
-	case "authorized", "installing", "protected":
+	case "authorized", "installing", "protected", "ready":
 		return d.targetStep(d.workload, "up", "Install or verify "+d.target)
 	case "tearing-down", "removed":
 		return errors.New("the workload has entered teardown; use ok status --cluster " + d.target)

@@ -41,6 +41,7 @@ type installationProfile struct {
 	Collector            *installationCollector `json:"collector,omitempty"`
 	DestroyWithoutBackup bool                   `json:"destroy_without_backup"`
 	LocalPathStorage     *bool                  `json:"local_path_storage,omitempty"`
+	Protection           string                 `json:"protection,omitempty"`
 	Release              string                 `json:"release,omitempty"`
 	DevelopmentRuntime   string                 `json:"development_runtime,omitempty"`
 	InventorySHA256      string                 `json:"inventory_sha256,omitempty"`
@@ -87,6 +88,9 @@ func validateInstallation(p installationProfile) error {
 	}
 	if !p.DestroyWithoutBackup {
 		return errors.New("this installation requires an explicit choice of teardown without a backup")
+	}
+	if p.Protection != "" && p.Protection != "none" && p.Protection != "guard" {
+		return errors.New("protection must be none or guard")
 	}
 	if !installationHost.MatchString(p.Management.SSHHost) {
 		return errors.New("enter the management SSH address as an IPv4 address or DNS name")

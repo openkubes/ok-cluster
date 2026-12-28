@@ -20,6 +20,11 @@ FIXTURE_SSH = ROOT / "tests/fixtures/byoh-quickstart/ssh.py"
 SIGNED = os.environ.get("OK_QUICKSTART_TEST_SIGNED") == "1"
 CLI_REVISION = "becfff5e444b23d83facd19b113a59bd37c0a5a2"
 RELEASE = "sha256:f724501bcf6363cbfbae79f62a481a4cbbe370eea76db92ccfaf0bb182d65f12"
+# The signed cases run against the installed CLI and the runtime its Makefile case pins. For a successor
+# qualification runtime set OK_QUICKSTART_TEST_RELEASE to its index; OK_QUICKSTART_TEST_PROTECTION=1 adds the
+# protection case, which needs a runtime that accepts the guided protection choice.
+SIGNED_RELEASE = os.environ.get("OK_QUICKSTART_TEST_RELEASE", RELEASE)
+PROTECTION = os.environ.get("OK_QUICKSTART_TEST_PROTECTION") == "1"
 
 
 class QuickstartTest(unittest.TestCase):
@@ -249,12 +254,25 @@ class QuickstartTest(unittest.TestCase):
         self.assertFalse((self.state / "calls").exists())
         self.assert_no_output()
 
-    def initialize(self, out, collector=None):
+    def test_protection_must_be_none_or_guard(self):
+        path = self.workspace / "hosts.yaml"
+        original = path.read_text()
+        for value in ("null", "Guard", "true", "{}"):
+            path.write_text(original + f"protection: {value}\n")
+            self.assertIn("protection", self.make("ready", succeeds=False))
+        self.assertFalse((self.state / "calls").exists())
+        self.assert_no_output()
+        for value in ("none", "guard"):
+            path.write_text(original + f"protection: {value}\n")
+            self.assertIn("fixture-cp", self.make("discover"))
+
+    def initialize(self, out, collector=None, protection=None):
         profile = json.loads((out / "installation.json").read_text())
         if collector is None:
             self.assertNotIn("collector", profile)
         else:
             self.assertEqual(profile["collector"], collector)
+        self.assertEqual(profile.get("protection"), protection)
         # Only the verified runtime cache is shared. Never activate a real operator context.
         home = self.root / "home"
         home.mkdir(mode=0o700)
@@ -267,8 +285,10 @@ class QuickstartTest(unittest.TestCase):
                                     capture_output=True, text=True, timeout=90)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         context = subprocess.check_output(["ok", "context"], env=env, text=True, timeout=10)
-        self.assertIn(RELEASE, context)
+        self.assertIn(SIGNED_RELEASE, context)
         self.assertIn("fixture-byoh", context)
+        saved, = (home / "state").rglob("installations/fixture-byoh/profile.json")
+        self.assertEqual(json.loads(saved.read_text()).get("protection"), protection)
         # Inspect the signed runtime's actual management configuration after init.
         day0, = (home / "state").rglob("management/day0.yaml")
         cfg = json.loads(subprocess.check_output(
@@ -311,6 +331,13 @@ class QuickstartTest(unittest.TestCase):
         self.assertIn("host: 10.1.1.20", inventory)
         self.assertNotIn("fixture-mgmt", inventory)
         self.initialize(out)
+
+    @unittest.skipUnless(SIGNED and PROTECTION, "requires a verified runtime with the guided protection choice")
+    def test_signed_guard_choice_reaches_init(self):
+        with (self.workspace / "hosts.yaml").open("a") as file:
+            file.write("protection: guard\n")
+        self.make("ready", answers=("prepare fixture-byoh", "without-backup"))
+        self.initialize(self.workspace / "out/fixture-byoh", protection="guard")
 
     def test_duplicate_yaml_keys_stop_before_ssh(self):
         with (self.workspace / "hosts.yaml").open("a") as config:

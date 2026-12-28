@@ -150,6 +150,7 @@ type InstallationInfo struct {
 	WorkloadUID         string   `json:"workload_uid,omitempty"`
 	WorkloadAssets      []string `json:"workload_assets,omitempty"`
 	ManagementContainer string   `json:"management_container,omitempty"`
+	Protection          string   `json:"protection,omitempty"`
 }
 
 // Result is the terminal result projection (details.result, result.json).

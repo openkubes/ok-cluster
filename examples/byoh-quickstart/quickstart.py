@@ -129,13 +129,16 @@ def load_config():
         raise Stop("Ruby with its standard Psych library is required to read the Trainer YAML") from None
     if parsed.returncode:
         raise Stop(f"{path}: {parsed.stderr.strip()}")
-    data = object_at(json.loads(parsed.stdout), path.name, "format", "cluster", "ssh_user", "api_ip", "collector", *roles)
+    data = object_at(json.loads(parsed.stdout), path.name, "format", "cluster", "ssh_user", "api_ip", "collector",
+                     "protection", *roles)
     if data.get("format") != "ok-byoh-quickstart/v1":
         raise Stop(f"{path}: expected the user configuration from hosts.yaml.tpl")
     cluster = data.get("cluster")
     if (not isinstance(cluster, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,30}", cluster)
             or cluster.endswith("-") or cluster in ("default", "management") or cluster.startswith("kube-")):
         raise Stop("set cluster to a name of at most 31 lowercase letters, digits or hyphens, beginning with a letter")
+    if data.get("protection", "none") not in ("none", "guard"):
+        raise Stop("set protection to none or guard")
     user = data.get("ssh_user", "ubuntu")
     if not isinstance(user, str) or not re.fullmatch(r"[a-z_][a-z0-9_-]*", user):
         raise Stop("set ssh_user to a Linux account name")
@@ -185,7 +188,7 @@ def load_config():
     if any(IPv4Address(ip) in IPv4Network(net) for ip in addresses | {api}
            for net in ("10.244.0.0/16", "10.96.0.0/12")):
         raise Stop("keep hosts and api_ip outside the v1.2.3 Pod and Service ranges")
-    return cluster, user, targets, api, collector
+    return cluster, user, targets, api, collector, data.get("protection")
 
 
 def discover(user, targets, interactive):
@@ -375,7 +378,7 @@ def prepare(cluster, user, hosts, api):
     print("PASS: prepared hosts meet the local preflight checks.")
 
 
-def render(cluster, hosts, api, collector):
+def render(cluster, hosts, api, collector, protection):
     oklab = Path(os.environ["OK_INSTALLER_RELEASE_DIR"]) / "oklab"
     sys.path.insert(0, str(oklab / "lib"))
     import installation
@@ -390,6 +393,8 @@ def render(cluster, hosts, api, collector):
             "destroy_without_backup": True}
     if collector is not None:
         data["collector"] = collector
+    if protection is not None:
+        data["protection"] = protection
     inventory = {"hosts": {}, "workloads": {cluster: {}},
                  "listeners": {cluster: [{"host": api, "port": 6443}]}}
     for host in hosts[1:]:
@@ -454,7 +459,7 @@ def publish(destination, files):
 def main(target):
     if sys.version_info < (3, 9):
         raise Stop("Python 3.9 or later is required for the local checks")
-    cluster, user, targets, api, collector = load_config()
+    cluster, user, targets, api, collector, protection = load_config()
     hosts = discover(user, targets, target == "discover" and sys.stdin.isatty())
     if collector is not None and collector["fingerprint"] in {host["fingerprint"] for host in hosts}:
         raise Stop("the audit collector must have its own host identity")
@@ -467,7 +472,7 @@ def main(target):
     if target == "preflight":
         print("PASS: SSH and basic host preflight. Run make generate for signed runtime validation.")
         return
-    files = render(cluster, hosts, api, collector)
+    files = render(cluster, hosts, api, collector, protection)
     destination = Path("out") / cluster
     existing = check_output(destination, files)
     if existing:

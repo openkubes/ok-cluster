@@ -12,3 +12,5 @@ control_plane:
   - guest_ip: 192.0.2.13
 worker:
   guest_ip: 192.0.2.14
+# Optional: enable the No-Replacement Guard for this cluster (default none). Choose before make generate.
+# protection: guard

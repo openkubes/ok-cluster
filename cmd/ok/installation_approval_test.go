@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -230,6 +231,7 @@ func TestGuidedTeardownBindsHandoffToOriginalWorkloadOnly(t *testing.T) {
 func TestCleanupTransitionBoundToGuidedWorkloadApproval(t *testing.T) {
 	profile := testInstallationProfile()
 	profile.Collector = nil
+	profile.Protection = "guard"
 	id := "sha256:" + strings.Repeat("a", 64)
 	a := guidedApproval{managementUID: "mgmt", slotUID: "slot", assets: []string{"cp"}, plan: guidedPlan{Profile: profile, CleanupTransition: cleanupTransition}}
 	req := lifecycle.Event{Operation: "up", RunID: "run", PlanID: id}
@@ -247,6 +249,90 @@ func TestCleanupTransitionBoundToGuidedWorkloadApproval(t *testing.T) {
 		}
 		if a.matches("up", req, lifecycle.Event{RunID: "run", Details: payload}) != (pin == cleanupTransition) {
 			t.Fatal("unexpected approval for pin", pin)
+		}
+	}
+}
+
+func TestGuidedWorkloadRelayFollowsProtectionChoice(t *testing.T) {
+	id := "sha256:" + strings.Repeat("a", 64)
+	day0 := []string{"bootstrap", "reserve", "enroll", "provision"}
+	guarded := append(append([]string(nil), day0...), "register-guard", "protect")
+	for _, protection := range []string{"", "none", "guard"} {
+		profile := testInstallationProfile()
+		profile.Collector = nil
+		profile.Protection = protection
+		a := guidedApproval{managementUID: "mgmt", slotUID: "slot", assets: []string{"cp"}, plan: guidedPlan{Profile: profile}}
+		req := lifecycle.Event{Operation: "up", RunID: "run", PlanID: id}
+		scope := map[string]any{"management_uid": "mgmt", "asset_ids": a.assets, "slot_uid": "slot", "namespace_uid": nil, "cluster_uid": nil, "api_endpoint": nil}
+		for _, changes := range [][]string{day0, guarded} {
+			payload, err := json.Marshal(map[string]any{"plan": map[string]any{
+				"operation": "up", "topology": "byoh", "workspace": profile.Name, "workspace_kind": "workload",
+				"target": profile.Name, "role": "workload-operator", "scope": scope, "changes": changes,
+				"plan_id": id, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339)}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := (protection == "guard") == (len(changes) == len(guarded))
+			if got := a.matches("up", req, lifecycle.Event{RunID: "run", Details: payload}); got != want {
+				t.Fatalf("protection %q with changes %v: match = %t, want %t", protection, changes, got, want)
+			}
+		}
+	}
+}
+
+func TestGuidedTeardownFollowsRecordedProtection(t *testing.T) {
+	profile := testInstallationProfile()
+	profile.Collector = nil
+	rt := lifecycle.Runtime{IndexDigest: "sha256:" + strings.Repeat("a", 64),
+		TreeDigest: "sha256:" + strings.Repeat("b", 64), EngineCommit: strings.Repeat("c", 40)}
+	id := "sha256:" + strings.Repeat("d", 64)
+	reset := []string{"reset-target-cluster", "verify-host-cleanup", "retire-target-enrollments",
+		"remove-original-enrollment-csrs", "release-target-reservations"}
+	withdraw := append([]string{"withdraw-target-guard-registration"}, reset...)
+	// A workload without a reported mode comes from a release that protects every workload.
+	for _, protection := range []string{"", "guard", "none"} {
+		state := &lifecycle.InstallationInfo{ManagementUID: "m", ManagementContainer: "c", WorkloadUID: "w",
+			WorkloadAssets: []string{"asset"}, Workload: "tearing-down", Protection: protection}
+		a := guidedApproval{plan: guidedPlan{Runtime: rt, Profile: profile, Steps: []string{"destroy-workload"}, Teardown: state}}
+		for _, changes := range [][]string{reset, withdraw} {
+			body, err := json.Marshal(map[string]any{"plan": map[string]any{"operation": "destroy", "topology": "byoh",
+				"workspace": profile.Name, "workspace_kind": "workload", "target": profile.Name, "role": "workload-operator",
+				"runtime": rt, "plan_id": id, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339),
+				"changes": changes, "scope": map[string]any{"management_uid": "m", "cluster_uid": "w", "asset_ids": state.WorkloadAssets},
+				"warnings": []string{"Backup policy: without-backup"}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := lifecycle.Event{Operation: "destroy", Workspace: profile.Name, RunID: "down", PlanID: id}
+			want := (protection == "none") == (len(changes) == len(reset))
+			if got := a.matchesTeardown("destroy-workload", request, lifecycle.Event{RunID: "down", Details: body}); got != want {
+				t.Fatalf("protection %q with changes %v: match = %t, want %t", protection, changes, got, want)
+			}
+		}
+	}
+}
+
+func TestGuidedPromptsDiscloseTheEnginePlans(t *testing.T) {
+	for _, protection := range []string{"", "none", "guard"} {
+		profile := testInstallationProfile()
+		profile.Protection = protection
+		text := strings.Join(installationRoleLines(profile), "\n")
+		// The administrator binding always delegates Guard registration (authorize-workload-guard-registration).
+		if !strings.Contains(text, "Guard registration") && !strings.Contains(text, "permission to register its Cluster with the Guard") {
+			t.Fatalf("protection %q: the delegated Guard registration permission is not disclosed:\n%s", protection, text)
+		}
+		activates := slices.Contains(guidedWorkloadChanges(profile), "register-guard")
+		if strings.Contains(text, "register with Guard and verify protection") != activates ||
+			strings.Contains(text, "does not use that permission") == activates {
+			t.Fatalf("protection %q: the prompt does not match the up plan %v:\n%s", protection, guidedWorkloadChanges(profile), text)
+		}
+	}
+	profile := testInstallationProfile()
+	for _, reported := range []string{"", "guard", "none"} {
+		state := lifecycle.InstallationInfo{Protection: reported}
+		withdraws := slices.Contains(guidedTeardownChanges(profile, state), "withdraw-target-guard-registration")
+		if line := teardownGuardLine(state); strings.Contains(line, "Withdraw") != withdraws || withdraws == (reported == "none") {
+			t.Fatalf("reported %q: teardown prompt %q does not match the destroy plan", reported, line)
 		}
 	}
 }
