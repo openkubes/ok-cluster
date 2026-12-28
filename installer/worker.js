@@ -1,6 +1,7 @@
 // openkubes-installer Worker for get.openkubes.ai.
 //   GET /        Console Community Preview script (unchanged from the deployed Worker)
 //   GET /ok-cli  OpenKubes installer, served only if it matches its pinned SHA-256
+//   GET /ok-console  Console on a local kind cluster via the official Helm chart (pinned SHA-256)
 //   anything else: 404 "Not found"
 // Both scripts come from commit-pinned GitHub paths, so a deployment never changes
 // what is served unless this file changes.
@@ -16,6 +17,12 @@ const ROUTES = {
       "1e30095b679fc679b8f9b47c47d251e38cac1e09/" +
       "installer/ok-cli.sh",
     sha256: "aa614cd4590bd0a5936ef063e52dc95471b057c7905a0335907190f21eb5ac02",
+  },
+  "/ok-console": {
+    url: "https://raw.githubusercontent.com/openkubes/ok-console/" +
+      "87e233228d25f25d708f7bbf8c062d49302f44fe/" +
+      "installer/ok-console.sh",
+    sha256: "b8d58ebf15bb125b0ca929fdd1c77bf865f801f4248dc5d32b647220dbb7a18c",
   },
 };
 
