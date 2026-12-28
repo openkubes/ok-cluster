@@ -23,12 +23,13 @@ const here = "'"$here"'";
 const sha = b => createHash("sha256").update(b).digest("hex");
 const console_ = readFileSync(here + "/testdata/console-preview-9030a5f.sh");
 const okcli = readFileSync(here + "/ok-cli.sh");
+const okconsole = readFileSync(here + "/testdata/ok-console-4e51623.sh");
 let upstream = {};
 globalThis.fetch = async u => upstream[u] ? new Response(upstream[u]) : new Response("nope", { status: 404 });
 const { default: worker } = await import(here + "/worker.js");
 const src = readFileSync(here + "/worker.js", "utf8");
 const urls = [...src.matchAll(/url: ("[^"]+"(?:\s*\+\s*"[^"]+")*)/g)].map(m => eval(m[1]));
-upstream = { [urls[0]]: console_, [urls[1]]: okcli };
+upstream = { [urls[0]]: console_, [urls[1]]: okcli, [urls[2]]: okconsole };
 const call = (m, p) => worker.fetch(new Request("https://get.openkubes.ai" + p, { method: m }));
 const r1 = await call("GET", "/"), b1 = Buffer.from(await r1.arrayBuffer());
 const r2 = await call("GET", "/ok-cli"), b2 = Buffer.from(await r2.arrayBuffer());
@@ -39,12 +40,15 @@ const checks = {
   "GET /?query still served": (await call("GET", "/?x=1")).status === 200,
   "worker pin equals installer/ok-cli.sh": src.includes(sha(okcli)),
   "GET /ok-cli serves installer/ok-cli.sh": r2.status === 200 && b2.equals(okcli),
+  "GET /ok-console serves the pinned ok-console installer": (await (async r => r.status === 200 && Buffer.from(await r.arrayBuffer()).equals(okconsole))(await call("GET", "/ok-console"))) && src.includes(sha(okconsole)) && urls[2].includes("/ok-console/4e516230543e31ece7cac917212eebf8264691b0/installer/ok-console.sh"),
   "HEAD / stays 404": (await call("HEAD", "/")).status === 404,
   "POST /ok-cli is 404": (await call("POST", "/ok-cli")).status === 404,
-  "unknown path is 404 Not found": (await (await call("GET", "/ok-console")).text()) === "Not found",
+  "unknown path is 404 Not found": (await (await call("GET", "/console")).text()) === "Not found",
 };
 upstream[urls[1]] = Buffer.concat([okcli, Buffer.from("\n")]);
 checks["changed upstream /ok-cli is refused (502)"] = (await call("GET", "/ok-cli")).status === 502;
+upstream[urls[2]] = Buffer.concat([okconsole, Buffer.from("#")]);
+checks["changed upstream /ok-console is refused (502)"] = (await call("GET", "/ok-console")).status === 502;
 delete upstream[urls[0]];
 checks["missing upstream / gives 502 as before"] = (await call("GET", "/")).status === 502;
 for (const [k, v] of Object.entries(checks)) console.log((v ? "ok   " : "FAIL ") + k);
