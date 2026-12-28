@@ -2,7 +2,7 @@
 # OpenKubes Console on a local kind cluster, installed with the official Helm chart.
 #
 #   curl -fsSL https://get.openkubes.ai/ok-console | sh
-#   curl -fsSL https://get.openkubes.ai/ok-console | sh -s -- --version 0.1.5
+#   curl -fsSL https://get.openkubes.ai/ok-console | sh -s -- --version 1.2.5
 #
 # Inspect first, then run:
 #   curl -fsSLo ok-console.sh https://get.openkubes.ai/ok-console && less ok-console.sh && sh ok-console.sh
@@ -17,7 +17,7 @@
 
 set -u
 
-DEFAULT_VERSION=0.1.5
+DEFAULT_VERSION=1.2.5
 CHART=oci://ghcr.io/openkubes/charts/ok-console
 RELEASE=ok-console
 NAMESPACE=openkubes
@@ -40,7 +40,7 @@ main() {
   version="" cluster=ok-console
   while [ $# -gt 0 ]; do
     case "$1" in
-      --version) [ $# -ge 2 ] || stop "--version needs a value such as 0.1.5"; version=$2; shift 2 ;;
+      --version) [ $# -ge 2 ] || stop "--version needs a value such as 1.2.5"; version=$2; shift 2 ;;
       --version=*) version=${1#*=}; shift ;;
       --cluster) [ $# -ge 2 ] || stop "--cluster needs a name"; cluster=$2; shift 2 ;;
       --cluster=*) cluster=${1#*=}; shift ;;
@@ -49,7 +49,7 @@ main() {
     esac
   done
   version=${version:-${OK_CONSOLE_VERSION:-$DEFAULT_VERSION}}
-  case "$version" in [0-9]*.[0-9]*.[0-9]*) ;; *) stop "version must look like 0.1.5, not '$version'" ;; esac
+  case "$version" in [0-9]*.[0-9]*.[0-9]*) ;; *) stop "version must look like 1.2.5, not '$version'" ;; esac
   case "$version" in *[!0-9A-Za-z.-]*) stop "unsupported characters in version '$version'" ;; esac
   case "$cluster" in [a-z]*) ;; *) stop "cluster name must start with a lowercase letter" ;; esac
   case "$cluster" in *[!a-z0-9-]*) stop "cluster name may contain only lowercase letters, digits and hyphens" ;; esac
