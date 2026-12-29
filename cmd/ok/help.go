@@ -47,7 +47,7 @@ func routeHelp(arguments []string, stdout io.Writer) bool {
 			cmd = cmd[1:]
 		}
 		if len(cmd) > 0 && cmd[0] == "upgrade" {
-			fmt.Fprintln(stdout, "Usage:\n  ok upgrade check --cluster <name> --kubernetes-version vX.Y.Z\n  ok upgrade run --cluster <name> --kubernetes-version vX.Y.Z\n  ok upgrade status --cluster <name>\n  ok upgrade verify --cluster <name>\n\nUse the selected installation context, or replace --cluster with --workspace <absolute-path>.")
+			fmt.Fprintln(stdout, "Usage:\n  ok upgrade check --cluster <name> --kubernetes-version vX.Y.Z\n  ok upgrade run --cluster <name> --kubernetes-version vX.Y.Z\n  ok upgrade status --cluster <name>\n  ok upgrade verify --cluster <name>\n  ok upgrade abandon --cluster <name>   (close a run before any version change)\n\nUse the selected installation context, or replace --cluster with --workspace <absolute-path>.")
 			return true
 		}
 		if len(cmd) >= 2 && cmd[0] == "cluster" && cmd[1] == "add" {

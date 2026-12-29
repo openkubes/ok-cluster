@@ -48,6 +48,8 @@ const byohUsage = `usage: ok <command> [--workspace /abs/<workspace>] [--release
  management workspace (v1.1.0):
   ok release-transition --from sha256:<original> --to sha256:<target>
                                              move the workspace to another signed release (one bound plan, one ok)
+  ok release-transition --cluster <name> --from sha256:<original> --to sha256:<target>
+                                             move a guided installation (management + its workload) together
 
 Development lab only: add --dev /abs/runtime --release sha256:<tree-digest>
 to every lifecycle command. A system-administered isolated lab session is required.
@@ -92,6 +94,9 @@ var byohActions = map[string]struct{ management, workload string }{
 	"upgrade status": {"", "upgrade-status"},
 	"upgrade verify": {"", "upgrade-verify"},
 	"pivot-plan":     {"", "pivot-plan"},
+
+	// AF-1: close a run before any version change; the engine's abandon gate decides.
+	"upgrade abandon": {"", "upgrade-abandon"},
 }
 
 // byohCommand returns the action of a BYOH command line ("hosts plan" is
@@ -120,6 +125,7 @@ var upgradeVersion = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
 
 const directUpgradeMarker = "oklab/lib/upgrade_runtime_tools.py"
 const singleApprovalMarker = "oklab/lib/upgrade_run_approval.py"
+const abandonApprovalMarker = "oklab/lib/upgrade_abandon_approval.py"
 const cliApprovalModeEnv = "OKC_CLI_APPROVAL_MODE"
 
 func acceptsLifecycleYes(action string) bool {
@@ -334,6 +340,14 @@ func (r *byohRun) prepare(makeArgs []string) (installerrelease.Launch, error) {
 		info, err := os.Lstat(filepath.Join(launch.Dir, directUpgradeMarker))
 		if err != nil || !info.Mode().IsRegular() {
 			err := errors.New("the bound signed runtime lacks the public direct upgrade workflow")
+			activity.Stopped(err.Error(), r.log.Path, nil)
+			return launch, reportedError{err}
+		}
+	}
+	if r.command == "ok upgrade abandon" {
+		info, err := os.Lstat(filepath.Join(launch.Dir, abandonApprovalMarker))
+		if err != nil || !info.Mode().IsRegular() {
+			err := errors.New("the bound signed runtime lacks guided upgrade abandonment")
 			activity.Stopped(err.Error(), r.log.Path, nil)
 			return launch, reportedError{err}
 		}
@@ -741,7 +755,7 @@ func (h *eventView) authorize(e lifecycle.Event) {
 			return
 		}
 		switch r.command {
-		case "ok up", "ok down", "ok upgrade", "ok upgrade run":
+		case "ok up", "ok down", "ok upgrade", "ok upgrade run", "ok upgrade abandon":
 			if r.prompted {
 				r.log.Note("unexpected second authorization request for one mutating lifecycle operation")
 				r.ui.Emit(cliux.Event{Status: cliux.Stop, Step: "authorization",
@@ -838,7 +852,8 @@ func describe(kind, target string) string {
 		"status": "Status check", "lifecycle-status": "Status check", "recover": "Recovery of the interrupted step",
 		"hosts-plan": "Host verification", "hosts-prepare": "Host preparation", "commission": "Commissioning",
 		"authorize": "Administrator binding", "kubeconfig": "Kubeconfig export", "network-check": "Network verification",
-		"scale-out": "Scale-out", "reset": "Workload reset", "upgrade": "Upgrade", "pivot-plan": "Self-pivot inspection"}[target]; ok {
+		"scale-out": "Scale-out", "reset": "Workload reset", "upgrade": "Upgrade",
+		"upgrade-abandon": "Upgrade abandonment", "pivot-plan": "Self-pivot inspection"}[target]; ok {
 		return d
 	}
 	return "make " + target
