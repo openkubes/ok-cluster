@@ -22,7 +22,7 @@ import { createHash } from "node:crypto";
 const here = "'"$here"'";
 const sha = b => createHash("sha256").update(b).digest("hex");
 const okcli = readFileSync(here + "/ok-cli.sh");
-const okconsole = readFileSync(here + "/testdata/ok-console-d28e785.sh");
+const okconsole = readFileSync(here + "/testdata/ok-console-b94b40f.sh");
 let upstream = {};
 globalThis.fetch = async u => upstream[u] ? new Response(upstream[u]) : new Response("nope", { status: 404 });
 const { default: worker } = await import(here + "/worker.js");
@@ -35,7 +35,7 @@ const body = async r => Buffer.from(await r.arrayBuffer());
 const r1 = await call("GET", "/ok-cli"), r2 = await call("GET", "/ok-console"), r3 = await call("GET", "/");
 const checks = {
   "ok-cli pinned to ok-cluster main commit f6548c6": cliUrl.includes("/ok-cluster/f6548c6cc6e056378624d8cea679d5e0d3924c4c/installer/ok-cli.sh"),
-  "ok-console pinned to ok-console main commit d28e785": consoleUrl.includes("/ok-console/d28e785514c1567d2b7efadcb71c4936986d3ee8/installer/ok-console.sh"),
+  "ok-console pinned to ok-console main commit b94b40f": consoleUrl.includes("/ok-console/b94b40fa7bab942af8f810db59effdf1bb8186a2/installer/ok-console.sh"),
   "worker pin equals installer/ok-cli.sh": src.includes(sha(okcli)),
   "GET /ok-cli serves installer/ok-cli.sh": r1.status === 200 && (await body(r1)).equals(okcli),
   "GET /ok-console serves the pinned Console installer": r2.status === 200 && (await body(r2)).equals(okconsole) && src.includes(sha(okconsole)),

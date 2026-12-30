@@ -2,7 +2,7 @@
 # OpenKubes Console on a local kind cluster, installed with the official Helm chart.
 #
 #   curl -fsSL https://get.openkubes.ai/ok-console | sh
-#   curl -fsSL https://get.openkubes.ai/ok-console | sh -s -- --version 1.2.5
+#   curl -fsSL https://get.openkubes.ai/ok-console | sh -s -- --version 1.2.7
 #
 # Inspect first, then run:
 #   curl -fsSLo ok-console.sh https://get.openkubes.ai/ok-console && less ok-console.sh && sh ok-console.sh
@@ -11,13 +11,14 @@
 # "ok-console" with its own kubeconfig, so your other clusters and your current
 # kubectl context stay untouched, and runs the same Helm command as the chart
 # README:
-#   helm upgrade --install ok-console oci://ghcr.io/openkubes/charts/ok-console ...
-# For an existing cluster, use that Helm command directly. Errors end this
-# script only, never the calling shell.
+#   helm install ok-console oci://ghcr.io/openkubes/charts/ok-console ...
+# For an existing cluster, use that Helm command directly. It never upgrades an
+# existing installation: an upgrade needs the steps in the release notes
+# ("Before you upgrade"). Errors end this script only, never the calling shell.
 
 set -u
 
-DEFAULT_VERSION=1.2.5
+DEFAULT_VERSION=1.2.7
 CHART=oci://ghcr.io/openkubes/charts/ok-console
 RELEASE=ok-console
 NAMESPACE=openkubes
@@ -40,7 +41,7 @@ main() {
   version="" cluster=ok-console
   while [ $# -gt 0 ]; do
     case "$1" in
-      --version) [ $# -ge 2 ] || stop "--version needs a value such as 1.2.5"; version=$2; shift 2 ;;
+      --version) [ $# -ge 2 ] || stop "--version needs a value such as 1.2.7"; version=$2; shift 2 ;;
       --version=*) version=${1#*=}; shift ;;
       --cluster) [ $# -ge 2 ] || stop "--cluster needs a name"; cluster=$2; shift 2 ;;
       --cluster=*) cluster=${1#*=}; shift ;;
@@ -49,7 +50,7 @@ main() {
     esac
   done
   version=${version:-${OK_CONSOLE_VERSION:-$DEFAULT_VERSION}}
-  case "$version" in [0-9]*.[0-9]*.[0-9]*) ;; *) stop "version must look like 1.2.5, not '$version'" ;; esac
+  case "$version" in [0-9]*.[0-9]*.[0-9]*) ;; *) stop "version must look like 1.2.7, not '$version'" ;; esac
   case "$version" in *[!0-9A-Za-z.-]*) stop "unsupported characters in version '$version'" ;; esac
   case "$cluster" in [a-z]*) ;; *) stop "cluster name must start with a lowercase letter" ;; esac
   case "$cluster" in *[!a-z0-9-]*) stop "cluster name may contain only lowercase letters, digits and hyphens" ;; esac
@@ -80,10 +81,26 @@ main() {
   k get storageclass 2>/dev/null | grep -q '(default)' ||
     stop "the cluster has no default StorageClass, which the bundled PostgreSQL needs. Check: kubectl --kubeconfig $config get storageclass"
 
-  say "Installing OpenKubes Console $version with Helm (takes a few minutes)"
-  helm upgrade --install "$RELEASE" "$CHART" --version "$version" \
-    --namespace "$NAMESPACE" --create-namespace --wait --timeout 10m --kubeconfig "$config" >/dev/null ||
-    stop "helm could not install the Console. Check: kubectl --kubeconfig $config -n $NAMESPACE get pods"
+  # An existing installation is never changed: same version = nothing to do; anything else stops.
+  existing=$(helm list --kubeconfig "$config" -n "$NAMESPACE" --filter "^$RELEASE\$" -o json 2>/dev/null) ||
+    stop "cannot list Helm releases. Check: helm --kubeconfig $config -n $NAMESPACE list"
+  installed=$(printf '%s' "$existing" | sed -n 's/.*"chart":"ok-console-\([^"]*\)".*/\1/p')
+  status=$(printf '%s' "$existing" | sed -n 's/.*"status":"\([^"]*\)".*/\1/p')
+  if [ -n "$installed" ]; then
+    [ "$status" = deployed ] ||
+      stop "the Helm release $RELEASE (Console $installed) is '$status', not deployed. This installer does not repair it. Check: helm --kubeconfig $config -n $NAMESPACE status $RELEASE. To start over (deletes the Console data): kind delete cluster --name $cluster"
+    [ "$installed" = "$version" ] ||
+      stop "OpenKubes Console $installed is already installed in the kind cluster $cluster. This installer never upgrades an existing installation, so nothing was changed.
+  To upgrade to $version, follow \"Before you upgrade\" in the release notes (https://github.com/openkubes/ok-console/releases/tag/console-v$version), then run helm upgrade yourself.
+  To keep using Console $installed: curl -fsSL https://get.openkubes.ai/ok-console | sh -s -- --version $installed
+  To start over with $version instead (deletes the Console data): kind delete cluster --name $cluster, then run this again."
+    say "OpenKubes Console $installed is already installed; nothing changed"
+  else
+    say "Installing OpenKubes Console $version with Helm (takes a few minutes)"
+    helm install "$RELEASE" "$CHART" --version "$version" \
+      --namespace "$NAMESPACE" --create-namespace --wait --timeout 10m --kubeconfig "$config" >/dev/null ||
+      stop "helm could not install the Console. Check: kubectl --kubeconfig $config -n $NAMESPACE get pods"
+  fi
   k -n "$NAMESPACE" rollout status "deploy/$RELEASE-console" --timeout=5m >/dev/null ||
     stop "the Console did not become ready. Check: kubectl --kubeconfig $config -n $NAMESPACE get pods"
 
