@@ -16,9 +16,9 @@ const OK_CLI = {
 
 const OK_CONSOLE = {
   url: "https://raw.githubusercontent.com/openkubes/ok-console/" +
-    "d28e785514c1567d2b7efadcb71c4936986d3ee8/" +
+    "b94b40fa7bab942af8f810db59effdf1bb8186a2/" +
     "installer/ok-console.sh",
-  sha256: "23d19a40e2c80bb05875d4dd76fd7a58bf5ed6a922dbf3d31abe2ec5959379a4",
+  sha256: "be80f55e4ae0eefea90f3cfc0d79c1bbc8191635f2cf0d687b7135bdde06c876",
 };
 
 const ROUTES = {
