@@ -34,12 +34,13 @@ FORMAT = "ok-installer-runtime/v1"
 
 # Frozen bundles a BYOH installation reads from mgmt/artifacts/<lock stem> (lib/day0.py bundle()).
 BUNDLES = (("CAPI_LOCK", "capi_bundle"), ("BYOH_LOCK", "byoh_bundle"), ("BYOH_AGENT_LOCK", "byoh_agent"),
-           ("INPLACE_GUARD_LOCK", "inplace_bundle"))
+           ("INPLACE_GUARD_LOCK", "inplace_bundle"), ("KCP_A1_LOCK", "kcp_bundle"))
 
 # Upstream work that has to land before the runtime can be complete. Kept in step with
 # docs/byoh-runtime-packaging.md (dependency register).
 DEPENDENCIES = {
     "CAPI_LOCK": "D-3: frozen CAPI bundle as producer input (BUNDLES_DIR, accepted by OKLab capi_bundle verify)",
+    "KCP_A1_LOCK": "D-11: frozen KCP A1 bundle verified by OKLab kcp_bundle",
     "BYOH_LOCK": "D-1: signed BYOH controller release (ok-baremetal-byoh PR #48) or frozen byoh_bundle",
     "BYOH_AGENT_LOCK": "D-1: signed BYOH host agent release (ok-baremetal-byoh PR #48) or frozen byoh_agent",
     "INPLACE_GUARD_LOCK": "D-4: frozen Guard and Extension render inputs (OKLab inplace_bundle freeze)",

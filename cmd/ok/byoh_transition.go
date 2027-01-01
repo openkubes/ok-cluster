@@ -25,12 +25,13 @@ func runByohTransition(args []string, stdin io.Reader, stdout, stderr io.Writer)
 func runByohTransitionWith(args []string, stdin io.Reader, stdout, stderr io.Writer, start byohStarter) error {
 	const name = "ok release-transition"
 	var f byohFlags
-	var from, to string
+	var from, to, cluster string
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	flags.StringVar(&from, "from", "", "original release sha256:<64 hex> (kept for every repeat)")
 	flags.StringVar(&to, "to", "", "target release sha256:<64 hex>")
 	flags.StringVar(&f.workspace, "workspace", "", "absolute workspace directory (default: current directory)")
+	flags.StringVar(&cluster, "cluster", "", "guided installation workload: move its management and workload together")
 	flags.BoolVar(&f.verbose, "verbose", false, "add INFO events and technical details")
 	flags.BoolVar(&f.debug, "debug", false, "add DEBUG events and technical log excerpts")
 	flags.BoolVar(&f.json, "json", false, "NDJSON events only on stdout")
@@ -38,7 +39,17 @@ func runByohTransitionWith(args []string, stdin io.Reader, stdout, stderr io.Wri
 		return err
 	}
 	if flags.NArg() != 0 || !releaseDigest.MatchString(from) || !releaseDigest.MatchString(to) || from == to {
-		return errors.New("usage: ok release-transition --from sha256:<original> --to sha256:<target> [--workspace /abs/ws] [--verbose|--debug|--json]")
+		return errors.New("usage: ok release-transition --from sha256:<original> --to sha256:<target> [--workspace /abs/ws | --cluster <name>] [--verbose|--debug|--json]")
+	}
+	if cluster != "" {
+		if f.workspace != "" || !validInstallationCluster(cluster) || cluster == "management" {
+			return errors.New("use ok release-transition --cluster <workload> --from sha256:<original> --to sha256:<target>")
+		}
+		path, _, err := selectedInstallationProfile()
+		if err != nil {
+			return err
+		}
+		f.workspace = filepath.Join(filepath.Dir(path), "management")
 	}
 	parsed, err := parseByohFlags(name, workspaceArgs(f.workspace), stderr, false)
 	if err != nil {
@@ -50,6 +61,9 @@ func runByohTransitionWith(args []string, stdin io.Reader, stdout, stderr io.Wri
 		return err
 	}
 	defer run.close()
+	if cluster != "" {
+		return run.installationTransition(cluster, from, to)
+	}
 
 	// The workspace is bound to the original (first run) or already to the
 	// target (repeat or resume). The original digest stays the engine's input

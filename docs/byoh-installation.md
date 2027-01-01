@@ -75,6 +75,26 @@ non-replicated and do not move to a different node after a node failure. Back up
 application data before retiring the workload or reusing its hosts. The guarded
 BYOH host reset removes the runtime's local-path data with the Kubernetes state.
 
+## Workload protection
+
+Starting with v1.3.0, a fresh workload runs without the No-Replacement Guard
+by default (`"protection": "none"`). To enable the Guard, set `"protection":
+"guard"` in the input JSON, or `protection: guard` in the Quickstart
+`hosts.yaml`, before `ok init`. The choice is fixed at installation. `ok up`
+reports the actual mode.
+
+With `none`, the administrator binding still includes permission to register
+the workload's Cluster with the Guard. The workload does not use it, and
+Cluster API may replace Machines. Resume an interrupted teardown of such a
+workload with `ok down`, which asks for approval again. `ok recover` does not
+continue it.
+
+A context initialized with v1.2.x and never installed needs the matching
+v1.2.x CLI for its first `ok up`. A v1.3.0 CLI stops at the workload step.
+That stop can follow earlier management or host writes, so run `ok status`
+and inspect the partial state before any retry. Installed v1.2.x workloads
+keep their Guard protection.
+
 ## Safety notes
 
 Moved from the root README:

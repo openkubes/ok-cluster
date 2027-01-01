@@ -146,6 +146,7 @@ runtime manifest, and the owner closes it upstream. Security checks are not rela
 | D-8 | Infrastructure | Native macOS runners for darwin/arm64 (and darwin/amd64) trees in the pipeline | macOS trees are built and qualified locally with `macos-proof.sh`; macOS Intel is not qualified |
 | D-9 | OKLab (Codex) | Pins for `jq` and a portable `timeout`, or Python replacements in the Day-2 scripts; `shasum` fallback to `sha256sum` on Linux | Day-2 lifecycle needs these tools on the operator machine |
 | D-10 | ok-baremetal-byoh / OKLab | `hack/inplace` upgrade tooling as a release artifact instead of a checkout | Upgrades need the BYOH source |
+| D-11 | ok-cluster / OKLab | Supply the frozen KCP A1 bundle named by KCP_A1_LOCK. Verify the pinned digest and run kcp_bundle verify before and after staging. | CAPI v1.15.1 singleton upgrades require the A1 controller |
 
 ## Coordination with Codex (OKLab Artifact Release Mode, IG-13, IG-14)
 

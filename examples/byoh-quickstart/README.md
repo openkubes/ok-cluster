@@ -1,11 +1,15 @@
-# OpenKubes BYOH Quickstart v1.2.3
+# OpenKubes BYOH Quickstart v1.3.0 (release candidate)
 
-Use this Trainer lesson to install Kubernetes v1.36.6 on three control planes and one worker. A fifth Ubuntu 24.04 amd64 host runs dedicated management. Run every command from the same operator account, outside these five hosts. Start with clean hosts and a fresh cluster name.
+> **Pre-release.** v1.3.0 is a release candidate for acceptance testing. It is not the stable release and is not production-ready. Stable promotion requires the completed v1.3.0 acceptance program. See the [v1.3.0 release notes](https://github.com/openkubes/ok-cluster/releases/tag/v1.3.0) for the qualified scope and known limitations.
+
+Use this Trainer lesson to install Kubernetes v1.36.6 on fresh Ubuntu 24.04 hosts. The acceptance scope of this release candidate is a **single control plane** with one worker. A separate Ubuntu 24.04 amd64 host runs dedicated management. HA is not qualified in this release candidate. Run every command from the same operator account, outside these hosts. Start with clean hosts and a fresh cluster name.
+
+v1.3.0 supports **fresh installations only**. Installations made with earlier releases are not transitioned to v1.3.0. The release refuses that transition by design. Keep an earlier CLI that manages existing installations unchanged. Use a separate operator account for this release candidate.
 
 ## 1. Prepare the operator and network
 
 - Install Make, Python 3.9 or later, Ruby with Psych, OpenSSH, jq and kubectl. On Ubuntu 24.04, install `make python3 ruby openssh-client iproute2 jq curl libdigest-sha-perl` through APT and [install a compatible kubectl](https://kubernetes.io/docs/tasks/tools/install-kubectl-linux/). On macOS, the system tools and Xcode Command Line Tools supply Make, Python, Ruby and OpenSSH. Check `python3 --version` and `ruby -rpsych -e 'puts Psych::VERSION'`.
-- Give the hosts private IPv4 addresses with guest-to-guest connectivity, working DNS and synchronized clocks. Allow the package and registry access required by the release. The operator needs TCP 22 to the management SSH endpoint and the control plane and worker guest IPs. The operator and guests need private access to TCP 6443 on the management IP and workload frontend. The APIs start during installation.
+- Give the hosts private IPv4 addresses with guest-to-guest connectivity, working DNS and synchronized clocks. Allow the package and registry access required by the release. The operator needs TCP 22 to the management SSH endpoint and the control plane and worker guest IPs. The operator and guests need private access to TCP 6443 on the management IP and the control plane. The APIs start during installation.
 - Authorize the operator's public key for the normal SSH login on all hosts through their existing access procedure or cloud-init. Keep the private key on the operator machine. If root SSH is already available, use it for the preflight. Otherwise `make prepare` uses the normal account and its existing noninteractive sudo access. Host policy must already permit key-only, noninteractive root SSH.
 
 ### When a Mac cannot route to the guest addresses
@@ -14,7 +18,7 @@ Use a **dedicated Linux admin node** on the private guest network. Connect to it
 
 ### API and audit prerequisites
 
-For HA, reserve a private TCP 6443 frontend separate from all host addresses. It must accept TCP connections before provisioning and pass TLS through to healthy control planes on 6443. Verify the path from the operator, management and every guest. Keep addresses outside Pod 10.244.0.0/16 and Service 10.96.0.0/12 ranges.
+Keep addresses outside Pod 10.244.0.0/16 and Service 10.96.0.0/12 ranges.
 
 Kubernetes API auditing is mandatory. By default, management and control-plane hosts retain their own logs. No collector or root SSH to the operator is needed. Local logs share the host’s failure domain.
 
@@ -22,17 +26,19 @@ Obtain each guest’s ED25519 fingerprint independently from a trusted console (
 
 ## 2. Install and verify the release
 
-Download the [official v1.2.3 release](https://github.com/openkubes/ok-cluster/releases/tag/v1.2.3) into a private directory. Use the following commands for a fresh CLI installation. For an existing managed link, follow the [upgrade instructions](https://github.com/openkubes/ok-cluster/blob/v1.2.3/docs/byoh-installation.md). The runtime looks for an independently installed verifier in trusted directories. Use your own account and the default installation location.
+Download the [v1.3.0 pre-release](https://github.com/openkubes/ok-cluster/releases/tag/v1.3.0) into a private directory. Take the SHA-256 of the archive for your platform from the release notes and confirm it through a second, independent channel. Use the following commands for a fresh CLI installation. The runtime looks for an independently installed verifier in trusted directories. Use your own account and the default installation location.
 
 ```sh
 umask 077
-base=https://github.com/openkubes/ok-cluster/releases/download/v1.2.3
+base=https://github.com/openkubes/ok-cluster/releases/download/v1.3.0
 case "$(uname -s)-$(uname -m)" in
-  Linux-x86_64) platform=linux-amd64; sha=e4e8a27a55ccdc3ed18456ef8417f1cc274d74a760c1d6ef891c522e9963d0fc ;;
-  Darwin-arm64) platform=darwin-arm64; sha=0d43002b3b0d616a806a6adf26baa6dcd6bed95027b3cedd136f8aed7ce9d488 ;;
-  *) echo "Use a Linux amd64 or Apple Silicon operator"; exit 1 ;;
+  Linux-x86_64) platform=linux-amd64 ;;
+  Linux-aarch64) platform=linux-arm64 ;;
+  Darwin-arm64) platform=darwin-arm64 ;;
+  *) echo "Use a Linux amd64, Linux arm64 or Apple Silicon operator"; exit 1 ;;
 esac
-archive=ok-v1.2.3-$platform.tar.gz
+sha=PASTE_THE_CONFIRMED_SHA256_FOR_YOUR_PLATFORM
+archive=ok-v1.3.0-$platform.tar.gz
 curl -fsSLO "$base/install-ok.sh" &&
 curl -fsSLO "$base/$archive" &&
 echo '9cd062365c0976af73ba05b65a358445bf43abb089a25628c9247395e5c811b6  install-ok.sh' | shasum -a 256 -c - &&
@@ -41,17 +47,17 @@ export PATH="$HOME/.local/bin:$PATH"
 ok version
 ```
 
-Stop on any error. Expect `v1.2.3 becfff5e444b23d83facd19b113a59bd37c0a5a2`. Pull and verify the signed runtime before preparing hosts.
+Stop on any error. Expect `v1.3.0 3b453e04634f3a2aaae38c2d9c423ae6ee81425b`. Pull and verify the signed runtime before preparing hosts.
 
 ```sh
-release=sha256:f724501bcf6363cbfbae79f62a481a4cbbe370eea76db92ccfaf0bb182d65f12
-ok installer pull "ghcr.io/openkubes/ok-installer@$release" --version v1.2.3 &&
+release=sha256:b2b585fb39d1e7cabaf2add650fc2f31ce9582ac0163a97aa8c7ca4211969d5a
+ok installer pull "ghcr.io/openkubes/ok-installer@$release" --version v1.3.0 &&
 ok installer verify "$release"
 ```
 
 ## 3. Configure the hosts
 
-From the extracted `byoh-quickstart-v1.2.3` directory, create your private input once.
+From the extracted `byoh-quickstart-v1.3.0` directory, create your private input once.
 
 ```sh
 cp -n hosts.yaml.tpl hosts.yaml
@@ -60,7 +66,9 @@ chmod 600 hosts.yaml
 
 Edit `hosts.yaml`. Set the cluster name, SSH username and each guest's private IPv4 address. Leave `ssh_endpoint` out for direct routing. Set it if discovery uses a separate DNS name, SSH alias or VPN address. For management, the endpoint also goes to OK CLI and must work on TCP 22 without an SSH alias. Control-plane and worker overrides are for discovery only. The released runtime still reaches these hosts directly at their guest IPs.
 
-For HA, keep all three control planes and set `api_ip` to the frontend. For a single control plane, remove `api_ip` and keep just the first list entry. Its guest IP serves the API directly.
+For this release candidate, use a single control plane. Remove `api_ip` and keep just the first `control_plane` entry. Its guest IP serves the API directly.
+
+Protection defaults to `none`. To enable the No-Replacement Guard for this cluster, uncomment `protection: guard` in `hosts.yaml` before `make generate`. The choice applies for the lifetime of the installation.
 
 ### Optional off-host archive
 
@@ -111,14 +119,14 @@ ok init --context "$cluster" --inventory "./out/$cluster/hosts.yaml" --file "./o
 ok context
 ```
 
-Confirm the active context, runtime digest and generated inventory. Stop if anything differs. Run the deployment separately. Review each plan for the management host, workload members, endpoint, audit settings and teardown policy. Approve only the intended scope.
+Confirm the active context, runtime digest and generated inventory. Stop if anything differs. Run the deployment separately. Review each plan for the management host, workload members, endpoint, audit settings, protection and teardown policy. Approve only the intended scope.
 
 ```sh
 ok up
 ok status --cluster "$cluster"
 ```
 
-Once status confirms provisioning and protection, export the workload kubeconfig and check the API and nodes:
+Once status confirms provisioning, export the workload kubeconfig and check the API and nodes:
 
 ```sh
 umask 077
@@ -129,11 +137,11 @@ kubectl --kubeconfig "$config" wait --for=condition=Ready nodes --all --timeout=
 kubectl --kubeconfig "$config" get nodes -o wide
 ```
 
-Expect an API response of `ok` and four Ready workload nodes for HA or two for a single control plane, all at v1.36.6 with the intended internal IPs. Keep the exported kubeconfig private. If installation stops partway through, keep the same context and inputs and follow the [v1.2.3 recovery guidance](https://github.com/openkubes/ok-cluster/blob/v1.2.3/docs/byoh-installation.md).
+Expect an API response of `ok` and two Ready workload nodes, both at v1.36.6 with the intended internal IPs. Keep the exported kubeconfig private. If installation stops partway through, keep the same context and inputs and follow the [v1.3.0 recovery guidance](https://github.com/openkubes/ok-cluster/blob/v1.3.0/docs/byoh-installation.md).
 
-## Upgrade prerequisite
+## Kubernetes upgrade
 
-The protected Kubernetes upgrade from v1.36.6 to v1.36.7 requires at least three control planes. Confirm all nodes are Ready and protection is active before the upgrade lesson.
+The supported Kubernetes upgrade path in v1.3.0 is the single control-plane patch upgrade from v1.36.6 to v1.36.7. It succeeded on a real host with a predecessor development build (F-4.1). Acceptance with this signed release candidate on real hosts is still pending (acceptance rows 3 and 4 in the release notes). Confirm all nodes are Ready before the upgrade lesson.
 
 ## Contributor tests from a source checkout
 

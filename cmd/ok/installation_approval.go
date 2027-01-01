@@ -71,7 +71,7 @@ func launchRuntime(env []string) lifecycle.Runtime {
 
 func (d *installationDriver) beginGuidedApproval(state lifecycle.InstallationInfo) error {
 	if d.run.dev != "" || state.ConfirmationPlan != guidedConfirmation || state.Workload == "authorized" ||
-		state.Workload == "installing" || state.Workload == "protected" {
+		state.Workload == "installing" || state.Workload == "protected" || state.Workload == "ready" {
 		return nil
 	}
 	if state.Management == "bootstrapping" {
@@ -128,12 +128,7 @@ func (d *installationDriver) beginGuidedApproval(state lifecycle.InstallationInf
 			profile.Management.APIAddress, profile.Management.Fingerprint),
 	)
 	d.run.ui.Text(lines...)
-	d.run.ui.Text(
-		"  Management administrator: bootstrap, prepare the listed hosts with only the declared reboot permissions, commission the"+
-			" reservation authority and lifecycle slot, and grant this workload its binding and Guard registration.",
-		"  Workload operator: accept that binding, reserve and enroll those hosts, provision Kubernetes,"+
-			" verify API auditing, register with Guard and verify protection.",
-	)
+	d.run.ui.Text(installationRoleLines(profile)...)
 	if c := profile.Collector; c != nil {
 		d.run.ui.Text(fmt.Sprintf("  Audit collector %s · SSH %s · archive %s", c.SSHHost, c.Fingerprint, c.Path))
 	}
@@ -186,6 +181,7 @@ func (d *installationDriver) beginGuidedTeardown(state lifecycle.InstallationInf
 	d.run.ui.Text("Teardown plan for "+profile.Name,
 		fmt.Sprintf("  Workload %s · Cluster UID %s · remove Kubernetes data without a recovery backup", profile.Name, state.WorkloadUID),
 		"  Release only these workload reservations: "+strings.Join(state.WorkloadAssets, ", "),
+		teardownGuardLine(state),
 		fmt.Sprintf("  Management %s · UID %s · remove its owned Kind cluster only after verifying it is empty",
 			profile.Management.SSHHost, state.ManagementUID),
 		"  Preserve infrastructure, sibling workloads and existing audit archives.")
@@ -479,11 +475,7 @@ func (a *guidedApproval) matches(step string, request, presentation lifecycle.Ev
 			if a.plan.CleanupTransition != "" {
 				expected["cleanup_transition"] = a.plan.CleanupTransition
 			}
-			changes = []string{"bootstrap", "reserve", "enroll", "provision"}
-			if p.Collector != nil {
-				changes = append(changes, "audit-collector")
-			}
-			changes = append(changes, "register-guard", "protect")
+			changes = guidedWorkloadChanges(p)
 		}
 	default:
 		return false
@@ -520,11 +512,7 @@ func (a *guidedApproval) matchesTeardown(step string, request, presentation life
 	}
 	switch step {
 	case "destroy-workload":
-		changes := []string{"withdraw-target-guard-registration", "reset-target-cluster", "verify-host-cleanup",
-			"retire-target-enrollments", "remove-original-enrollment-csrs", "release-target-reservations"}
-		if a.plan.Profile.Collector != nil {
-			changes = append(changes, "stop-target-audit-observers-after-teardown")
-		}
+		changes := guidedTeardownChanges(a.plan.Profile, *state)
 		return p.WorkspaceKind == "workload" && p.Workspace == a.plan.Profile.Name && p.Target == p.Workspace &&
 			p.Role == "workload-operator" && p.Scope.ClusterUID == state.WorkloadUID &&
 			slices.Equal(p.Scope.AssetIDs, state.WorkloadAssets) && slices.Equal(p.Changes, changes) &&
@@ -563,4 +551,60 @@ func guidedStep(name, workspace string, a *guidedApproval) string {
 		return "destroy-workload"
 	}
 	return name
+}
+
+// guidedWorkloadChanges is the engine's unified up plan for a fresh guided workload. Without protection: guard the
+// workload is neither registered with the Guard nor protected (OK-272 B02).
+func guidedWorkloadChanges(p installationProfile) []string {
+	changes := []string{"bootstrap", "reserve", "enroll", "provision"}
+	if p.Collector != nil {
+		changes = append(changes, "audit-collector")
+	}
+	if p.Protection == "guard" {
+		changes = append(changes, "register-guard", "protect")
+	}
+	return changes
+}
+
+// guidedTeardownChanges is the engine's workload destroy plan. Only a workload the engine reports as protection:
+// none skips the Guard withdrawal; one without a reported mode comes from a release that protects every workload.
+func guidedTeardownChanges(p installationProfile, state lifecycle.InstallationInfo) []string {
+	changes := []string{"reset-target-cluster", "verify-host-cleanup",
+		"retire-target-enrollments", "remove-original-enrollment-csrs", "release-target-reservations"}
+	if state.Protection != "none" {
+		changes = append([]string{"withdraw-target-guard-registration"}, changes...)
+	}
+	if p.Collector != nil {
+		changes = append(changes, "stop-target-audit-observers-after-teardown")
+	}
+	return changes
+}
+
+// installationRoleLines describes both roles of the guided installation approval. The administrator binding always
+// delegates permission to register the workload's Cluster with the Guard (authorize-workload-guard-registration);
+// only protection: guard uses it.
+func installationRoleLines(p installationProfile) []string {
+	if p.Protection == "guard" {
+		return []string{
+			"  Management administrator: bootstrap, prepare the listed hosts with only the declared reboot permissions, commission the" +
+				" reservation authority and lifecycle slot, and grant this workload its binding and Guard registration.",
+			"  Workload operator: accept that binding, reserve and enroll those hosts, provision Kubernetes," +
+				" verify API auditing, register with Guard and verify protection.",
+		}
+	}
+	return []string{
+		"  Management administrator: bootstrap, prepare the listed hosts with only the declared reboot permissions, commission the" +
+			" reservation authority and lifecycle slot, and grant this workload its binding, including permission to register its" +
+			" Cluster with the Guard.",
+		"  Workload operator: accept that binding, reserve and enroll those hosts, provision Kubernetes and verify API auditing.",
+		"  Protection: none. The workload does not use that permission: it is not registered with the Guard or protected," +
+			" and Cluster API may replace Machines. Set \"protection\": \"guard\" in the installation file before ok init to enable the Guard.",
+	}
+}
+
+func teardownGuardLine(state lifecycle.InstallationInfo) string {
+	if state.Protection == "none" {
+		return "  Protection: none. The workload has no Guard registration to withdraw."
+	}
+	return "  Withdraw this workload's Guard registration before the reset."
 }
