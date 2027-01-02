@@ -163,6 +163,9 @@ if name == 'helm':
     with (root / 'helm.log').open('a') as log:
         log.write(json.dumps(args) + '\\n')
     if args[0] == 'template': print((root / 'render.yaml').read_text())
+    if args[0] == 'list': print('[]')
+    if args[0] == 'show':
+        print('kind: CustomResourceDefinition\\nmetadata: {name: prometheuses.monitoring.coreos.com, annotations: {operator.prometheus.io/version: 0.93.0}}')
     if args[0] == 'upgrade': sys.exit(19)
 elif name == 'kubectl' and 'get' in args and 'customresourcedefinitions' not in args:
     print('{"items": []}')
