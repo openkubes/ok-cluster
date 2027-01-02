@@ -48,7 +48,8 @@ The certificate alerts need the cert-manager ServiceMonitor from the `openkubes`
 ## Upgrading Prometheus
 
 Helm does not update CRDs that already exist. Both installers compare the Prometheus Operator CRDs on the cluster with the
-pinned `ok-observability` revision and stop before they change anything if one is missing or older.
+pinned `ok-observability` revision and stop before they change anything if one is missing or older. Only a new installation,
+without a Helm release and without these CRDs, continues. The check compares the version annotation, not the schemas.
 
 Follow the upgrade steps in `implementations/prometheus/README.md` of that revision: back up, update the CRDs, then run the
 installer. If another team or tool manages the CRDs, let its owner update them.
@@ -77,9 +78,11 @@ Compare it with `helm get manifest ok-observability-standard -n ok-observability
 approved ok-shared context. Remove the Secret documents from both outputs first. This
 compares stored Helm manifests, not live resources or hooks; check those separately.
 
-Stop if the render changes anything beyond the four operator scope arguments, the
+For an unchanged chart revision, stop if the render changes anything beyond the four operator scope arguments, the
 Prometheus memory limit (2 GiB, set in the same file) and the expected operator RBAC,
-or if live resources differ from the recorded release. Install only after these checks
+or if live resources differ from the recorded release. When the same step also upgrades
+the chart, compare the difference with the reviewed changes of that chart upgrade
+instead, and follow "Upgrading Prometheus" above. Install only after these checks
 pass and the rollout is approved:
 
 ```bash

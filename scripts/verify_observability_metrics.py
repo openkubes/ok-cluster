@@ -227,8 +227,8 @@ def crd_version(definition: dict[str, Any]) -> tuple[int, ...]:
     return tuple(map(int, version.split("."))) if re.fullmatch(r"\d+\.\d+\.\d+", version) else ()
 
 
-def crd_guard(documents: list[Any]) -> None:
-    """Refuse an upgrade over older Prometheus Operator CRDs: Helm never updates existing CRDs."""
+def crd_guard(documents: list[Any], release_exists: bool) -> None:
+    """Refuse an upgrade over missing or older Prometheus Operator CRDs: Helm installs CRDs only with a new release."""
     shipped = {}
     for document in documents:
         if isinstance(document, dict) and document.get("kind") == "CustomResourceDefinition":
@@ -238,9 +238,10 @@ def crd_guard(documents: list[Any]) -> None:
     if not shipped or not all(shipped.values()):
         raise VerificationError("the chart has no Prometheus Operator CRDs with a version")
     answer = kubectl_read(["get", "customresourcedefinitions", *sorted(shipped), "--ignore-not-found"])
-    if answer is None:
-        return  # A new cluster: Helm installs them.
-    live = {item["metadata"]["name"]: crd_version(item) for item in answer.get("items", [answer])}
+    items = [] if answer is None else answer.get("items", [answer])
+    if not items and not release_exists:
+        return  # A new installation: Helm installs them.
+    live = {item["metadata"]["name"]: crd_version(item) for item in items}
     behind = sorted(name for name, version in shipped.items() if live.get(name, ()) < version)
     if behind:
         raise VerificationError(
@@ -517,7 +518,8 @@ def parser() -> argparse.ArgumentParser:
     storage.add_argument("--namespace", required=True)
     storage.add_argument("--cluster", required=True)
     storage.add_argument("--accepted-cluster", default="")
-    subcommands.add_parser("crd-guard")
+    crds = subcommands.add_parser("crd-guard")
+    crds.add_argument("--releases", required=True, help="JSON output of `helm list` for this release")
     live = subcommands.add_parser("live")
     live.add_argument("--namespace", default="ok-observability")
     live.add_argument("--service", default="ok-observability-prometheus")
@@ -544,7 +546,11 @@ def main() -> int:
             render_guard(documents, values, arguments.forbidden_secret)
         elif arguments.command == "crd-guard":
             # Plain strings: the schemas hold values like `=` that the safe loader rejects. The C parser is much faster.
-            crd_guard(list(yaml.load_all(sys.stdin, Loader=getattr(yaml, "CBaseLoader", yaml.BaseLoader))))
+            releases = json.loads(arguments.releases)
+            if not isinstance(releases, list):
+                raise VerificationError("helm returned no list of releases")
+            documents = list(yaml.load_all(sys.stdin, Loader=getattr(yaml, "CBaseLoader", yaml.BaseLoader)))
+            crd_guard(documents, bool(releases))
         elif arguments.command == "storage-guard":
             storage_guard(
                 list(yaml.safe_load_all(sys.stdin)),
@@ -562,7 +568,7 @@ def main() -> int:
                 arguments.metric_regex,
                 arguments.timeout,
             )
-    except (OSError, yaml.YAMLError, VerificationError) as error:
+    except (OSError, json.JSONDecodeError, yaml.YAMLError, VerificationError) as error:
         print(f"FAIL {error}", file=sys.stderr)
         return 1
     return 0

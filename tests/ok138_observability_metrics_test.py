@@ -421,6 +421,10 @@ if name == "helm" and arguments[0] == "template":
         log.write(json.dumps([str(values), oct(values.stat().st_mode & 0o777), values.read_text()]) + "\\n")
     (root / "provider.yaml").write_text("edited: later\\n")
     print((root / "render").read_text())
+elif name == "helm" and arguments[0] == "list":
+    assert arguments[1:] == ["--namespace", "ok-observability", "--all", "--filter", "^ok-observability-standard$", "--output", "json"]
+    print(os.environ["STUB_RELEASES"])
+    sys.exit(os.environ["STUB_RELEASES"] == "denied")
 elif name == "helm" and arguments[0] == "show":
     print((root / "crds").read_text())
 elif name == "kubectl" and "podmonitors.monitoring.coreos.com" in arguments:
@@ -472,13 +476,15 @@ def installer_storage_tests() -> None:
 
         shipped = crds(podmonitors="0.93.0", prometheuses="0.93.0")
 
-        def install(component, live, accepted, documents, chart_crds=shipped, live_crds=shipped):
+        def install(component, live, accepted, documents, chart_crds=shipped, live_crds=shipped, releases="[]"):
             # Real schemas contain `- =`, which the safe YAML loader rejects.
             (root / "crds").write_text(
                 verifier.yaml.safe_dump_all([*chart_crds, {"enum": []}]).replace("enum: []", "enum:\n- ="), encoding="utf-8"
             )
+            # kubectl prints one object, a List, or nothing at all.
             (root / "live-crds").write_text(
-                json.dumps(live_crds[0] if len(live_crds) == 1 else {"items": live_crds}) if live_crds else "", encoding="utf-8"
+                live_crds if isinstance(live_crds, str) else json.dumps(live_crds[0] if len(live_crds) == 1 else {"items": live_crds}),
+                encoding="utf-8",
             )
             (root / "calls").write_text("", encoding="utf-8")
             (root / "values").write_text("", encoding="utf-8")
@@ -491,6 +497,7 @@ def installer_storage_tests() -> None:
                     PATH=f"{binaries}:{os.environ['PATH']}",
                     STUB_ROOT=str(root),
                     STUB_LIVE=live,
+                    STUB_RELEASES=releases,
                     CLUSTER="cluster-a",
                     KUBECONFIG_PATH=str(root / "kubeconfig"),
                     OK_OBSERVABILITY_PATH=str(source),
@@ -511,7 +518,7 @@ def installer_storage_tests() -> None:
                 call
                 for call in calls
                 if (call[0] == "kubectl" and "get" not in call)
-                or (call[0] == "helm" and call[1] not in ("template", "dependency", "show"))
+                or (call[0] == "helm" and call[1] not in ("template", "dependency", "show", "list"))
             ]
             values = [json.loads(line) for line in (root / "values").read_text().splitlines()]
             return completed, writes, values
@@ -551,7 +558,20 @@ def installer_storage_tests() -> None:
                     completed.returncode != 0 and expected in completed.stderr and not writes,
                     f"{component} installer stops before any write for {message}",
                 )
-            for message, live_crds in (("no CRDs yet", []), ("newer CRDs", crds(podmonitors="0.100.0", prometheuses="1.0.0"))):
+            installed = '[{"name": "ok-observability-standard", "status": "deployed"}]'
+            for message, live_crds, releases in (
+                ("deleted CRDs of an existing release", "", installed),
+                ("deleted CRDs of an existing release (empty list)", [], installed),
+                ("an older CRD without a release", crds(podmonitors="0.76.0", prometheuses="0.76.0"), "[]"),
+                ("a failed release lookup", "", "denied"),
+                ("an unreadable release lookup", "", "{}"),
+            ):
+                completed, writes, _ = install(component, "fresh", "", render, live_crds=live_crds, releases=releases)
+                check(
+                    completed.returncode != 0 and not writes,
+                    f"{component} installer stops before any write for {message}",
+                )
+            for message, live_crds in (("no CRDs yet", ""), ("no CRDs yet (empty list)", []), ("newer CRDs", crds(podmonitors="0.100.0", prometheuses="1.0.0"))):
                 _, writes, _ = install(component, "fresh", "", render, live_crds=live_crds)
                 check(any("namespace" in call for call in writes), f"{component} installer continues for {message}")
 

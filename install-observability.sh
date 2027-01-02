@@ -342,8 +342,12 @@ check_monitoring_storage() {
 }
 
 # Also before the first write: Helm leaves existing CRDs as they are, so a new operator would run with old ones.
+# Any release of this name, in every state, counts as existing; a failed lookup stops the installer.
 check_monitoring_crds() {
-  helm show crds "$PROFILE" | python3 "${_here}/scripts/verify_observability_metrics.py" crd-guard
+  local releases
+  releases="$(helm list --namespace "$NAMESPACE" --all --filter "^${RELEASE}\$" --output json)"
+  helm show crds "$PROFILE" \
+    | python3 "${_here}/scripts/verify_observability_metrics.py" crd-guard --releases "$releases"
 }
 
 if [ "$OBSERVABILITY_COMPONENTS" = metrics ]; then
