@@ -69,8 +69,8 @@ Compare it with `helm get manifest ok-observability-standard -n ok-observability
 approved ok-shared context. Remove the Secret documents from both outputs first. This
 compares stored Helm manifests, not live resources or hooks; check those separately.
 
-Stop if the render changes anything beyond the four operator scope arguments and the
-expected operator RBAC, or if live resources differ from the recorded release. Install
+Stop if the render changes anything beyond the four operator scope arguments, the
+Prometheus memory limit (2 GiB, set in the same file) and the expected operator RBAC, or if live resources differ from the recorded release. Install
 only after these checks pass and the rollout is approved:
 
 ```bash

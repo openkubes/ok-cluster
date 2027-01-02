@@ -4,3 +4,9 @@ kube-prometheus-stack:
     alertmanagerInstanceNamespaces: [ok-observability]
     alertmanagerConfigNamespaces: [ok-observability]
     thanosRulerInstanceNamespaces: [ok-observability]
+  # Prometheus peaked at 805 MiB here (2027-01) against the 1 GiB default limit.
+  prometheus:
+    prometheusSpec:
+      resources:
+        limits:
+          memory: 2Gi
