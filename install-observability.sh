@@ -341,6 +341,11 @@ check_monitoring_storage() {
         --accepted-cluster "${OBSERVABILITY_ACCEPT_STORAGE_RESET:-}"
 }
 
+# Also before the first write: Helm leaves existing CRDs as they are, so a new operator would run with old ones.
+check_monitoring_crds() {
+  helm show crds "$PROFILE" | python3 "${_here}/scripts/verify_observability_metrics.py" crd-guard
+}
+
 if [ "$OBSERVABILITY_COMPONENTS" = metrics ]; then
   # Metrics is deliberately not the full ADR-018 contract profile. It creates no
   # credential Secret or Vault resource, and it does not apply dashboards,
@@ -365,6 +370,7 @@ if [ "$OBSERVABILITY_COMPONENTS" = metrics ]; then
     metrics_values+=( -f "$scope/prometheus-operator-scope.yaml" --post-renderer "$scope/operator-rbac" )
   fi
   check_monitoring_storage "${metrics_values[@]}"
+  check_monitoring_crds
 
   echo "  [1/5] namespace ${NAMESPACE} + PSA privileged labels (node-exporter needs host access)"
   kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -f -
@@ -476,6 +482,7 @@ if [ -n "${OBSERVABILITY_HELM_VALUES:-}" ]; then
   helm_values+=( -f "$OBSERVABILITY_HELM_VALUES" )
 fi
 check_monitoring_storage "${helm_values[@]}"
+check_monitoring_crds
 
 # --- [1/6] namespace + Pod Security Admission labels ----------------------
 echo "  [1/6] namespace ${NAMESPACE} + PSA privileged labels (node-exporter/fluent-bit need host access)"

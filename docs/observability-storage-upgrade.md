@@ -45,6 +45,14 @@ Steps:
 The certificate alerts need the cert-manager ServiceMonitor from the `openkubes` repository
 (`platform/networking/cert-manager/servicemonitor.yaml`). Without it, clusters that run cert-manager report `CertManagerMetricsAbsent`.
 
+## Upgrading Prometheus
+
+Helm does not update CRDs that already exist. Both installers compare the Prometheus Operator CRDs on the cluster with the
+pinned `ok-observability` revision and stop before they change anything if one is missing or older.
+
+Follow the upgrade steps in `implementations/prometheus/README.md` of that revision: back up, update the CRDs, then run the
+installer. If another team or tool manages the CRDs, let its owner update them.
+
 ## Scoped Prometheus Operator access on ok-shared
 
 The installer applies this scope only to the metrics component with `CLUSTER=ok-shared`.

@@ -217,6 +217,39 @@ def kubectl_items(resource: str, *scope: str) -> dict[tuple[str, str], dict[str,
         raise VerificationError(f"kubectl returned a malformed list of {resource}") from error
 
 
+CRD_GROUP = ".monitoring.coreos.com"
+
+
+def crd_version(definition: dict[str, Any]) -> tuple[int, ...]:
+    """The Prometheus Operator version a CRD belongs to; () when it does not say."""
+    annotations = (definition.get("metadata") or {}).get("annotations") or {}
+    version = str(annotations.get("operator.prometheus.io/version", ""))
+    return tuple(map(int, version.split("."))) if re.fullmatch(r"\d+\.\d+\.\d+", version) else ()
+
+
+def crd_guard(documents: list[Any]) -> None:
+    """Refuse an upgrade over older Prometheus Operator CRDs: Helm never updates existing CRDs."""
+    shipped = {}
+    for document in documents:
+        if isinstance(document, dict) and document.get("kind") == "CustomResourceDefinition":
+            name = document["metadata"]["name"]
+            if name.endswith(CRD_GROUP):
+                shipped[name] = crd_version(document)
+    if not shipped or not all(shipped.values()):
+        raise VerificationError("the chart has no Prometheus Operator CRDs with a version")
+    answer = kubectl_read(["get", "customresourcedefinitions", *sorted(shipped), "--ignore-not-found"])
+    if answer is None:
+        return  # A new cluster: Helm installs them.
+    live = {item["metadata"]["name"]: crd_version(item) for item in answer.get("items", [answer])}
+    behind = sorted(name for name, version in shipped.items() if live.get(name, ()) < version)
+    if behind:
+        raise VerificationError(
+            f"{len(behind)} Prometheus Operator CRDs are missing or older than this release: {', '.join(behind)}. "
+            "Helm does not update them. Follow \"Upgrading Prometheus\" in "
+            "docs/observability-storage-upgrade.md, then run the installer again"
+        )
+
+
 def storage_guard(
     documents: list[Any], release: str, namespace: str, cluster: str, accepted_cluster: str
 ) -> None:
@@ -484,6 +517,7 @@ def parser() -> argparse.ArgumentParser:
     storage.add_argument("--namespace", required=True)
     storage.add_argument("--cluster", required=True)
     storage.add_argument("--accepted-cluster", default="")
+    subcommands.add_parser("crd-guard")
     live = subcommands.add_parser("live")
     live.add_argument("--namespace", default="ok-observability")
     live.add_argument("--service", default="ok-observability-prometheus")
@@ -508,6 +542,9 @@ def main() -> int:
                 if document is not None
             ]
             render_guard(documents, values, arguments.forbidden_secret)
+        elif arguments.command == "crd-guard":
+            # Plain strings: the schemas hold values like `=` that the safe loader rejects. The C parser is much faster.
+            crd_guard(list(yaml.load_all(sys.stdin, Loader=getattr(yaml, "CBaseLoader", yaml.BaseLoader))))
         elif arguments.command == "storage-guard":
             storage_guard(
                 list(yaml.safe_load_all(sys.stdin)),

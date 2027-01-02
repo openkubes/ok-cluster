@@ -421,6 +421,10 @@ if name == "helm" and arguments[0] == "template":
         log.write(json.dumps([str(values), oct(values.stat().st_mode & 0o777), values.read_text()]) + "\\n")
     (root / "provider.yaml").write_text("edited: later\\n")
     print((root / "render").read_text())
+elif name == "helm" and arguments[0] == "show":
+    print((root / "crds").read_text())
+elif name == "kubectl" and "podmonitors.monitoring.coreos.com" in arguments:
+    print((root / "live-crds").read_text())
 elif name == "kubectl" and "customresourcedefinitions" in arguments:
     if os.environ["STUB_LIVE"] == "old":
         print('{"kind": "CustomResourceDefinition"}')
@@ -459,7 +463,23 @@ def installer_storage_tests() -> None:
         old_render = copy.deepcopy(render)
         old_render[0]["spec"].pop("storage")
 
-        def install(component, live, accepted, documents):
+        def crds(**versions):
+            return [
+                {"kind": "CustomResourceDefinition", "metadata": {"name": f"{name}.monitoring.coreos.com",
+                 "annotations": {"operator.prometheus.io/version": version} if version else {}}}
+                for name, version in versions.items()
+            ]
+
+        shipped = crds(podmonitors="0.93.0", prometheuses="0.93.0")
+
+        def install(component, live, accepted, documents, chart_crds=shipped, live_crds=shipped):
+            # Real schemas contain `- =`, which the safe YAML loader rejects.
+            (root / "crds").write_text(
+                verifier.yaml.safe_dump_all([*chart_crds, {"enum": []}]).replace("enum: []", "enum:\n- ="), encoding="utf-8"
+            )
+            (root / "live-crds").write_text(
+                json.dumps(live_crds[0] if len(live_crds) == 1 else {"items": live_crds}) if live_crds else "", encoding="utf-8"
+            )
             (root / "calls").write_text("", encoding="utf-8")
             (root / "values").write_text("", encoding="utf-8")
             (root / "provider.yaml").write_text("provider: original\n", encoding="utf-8")
@@ -491,7 +511,7 @@ def installer_storage_tests() -> None:
                 call
                 for call in calls
                 if (call[0] == "kubectl" and "get" not in call)
-                or (call[0] == "helm" and call[1] not in ("template", "dependency"))
+                or (call[0] == "helm" and call[1] not in ("template", "dependency", "show"))
             ]
             values = [json.loads(line) for line in (root / "values").read_text().splitlines()]
             return completed, writes, values
@@ -517,6 +537,23 @@ def installer_storage_tests() -> None:
                     any("namespace" in call for call in writes),
                     f"{component} installer continues for {message}",
                 )
+            older = "older than this release"
+            for message, chart_crds, live_crds, expected in (
+                ("older CRDs", shipped, crds(podmonitors="0.76.0", prometheuses="0.76.0"), older),
+                ("one older CRD", shipped, crds(podmonitors="0.93.0", prometheuses="0.100.0")[:1] + crds(prometheuses="0.92.9"), older),
+                ("a missing CRD", shipped, shipped[:1], older),
+                ("CRDs without a version", shipped, crds(podmonitors="", prometheuses=""), older),
+                ("a chart without CRDs", [], shipped, "no Prometheus Operator CRDs"),
+                ("a chart CRD without a version", crds(podmonitors="0.93.0", prometheuses=""), shipped, "no Prometheus Operator CRDs"),
+            ):
+                completed, writes, _ = install(component, "fresh", "", render, chart_crds, live_crds)
+                check(
+                    completed.returncode != 0 and expected in completed.stderr and not writes,
+                    f"{component} installer stops before any write for {message}",
+                )
+            for message, live_crds in (("no CRDs yet", []), ("newer CRDs", crds(podmonitors="0.100.0", prometheuses="1.0.0"))):
+                _, writes, _ = install(component, "fresh", "", render, live_crds=live_crds)
+                check(any("namespace" in call for call in writes), f"{component} installer continues for {message}")
 
 
 def make_recipe(name: str) -> str:
